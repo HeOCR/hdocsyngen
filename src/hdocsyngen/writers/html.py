@@ -22,6 +22,7 @@ from ..fonts import FontFile
 
 from ..layout import printed
 from ..tree import Document, Heading, PageBreak, Paragraph, Run, Table, text_of, twin_colours
+from .bidi import split_neutral_edges
 
 CSS_FMT = {"decimal": "decimal", "hebrew1": "hebrew", "lowerLetter": "lower-latin"}
 ALIGN = {"start": "start", "justify": "justify", "center": "center", "end": "end"}
@@ -66,6 +67,7 @@ def _numbering_css(doc: Document) -> str:
 def _runs(runs: list[Run], anchors, note_no: dict[str, int]) -> str:
     out, pos = [], 0
     pending = sorted(anchors, key=lambda a: a.offset)
+    runs = split_neutral_edges(runs)
 
     def span(r: Run, text: str) -> str:
         t = escape(text)
