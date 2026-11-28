@@ -13,6 +13,7 @@ from .pdfcheck import Glyph, _chars
 from .readers.literal_pdf import matching_glyph, painted_pages, pdfminer_pages, position_index
 from .readers.pdf_read import poppler_pages
 from .tree import Document, Heading, PageBreak, Paragraph, text_of, validate
+from .writers.bidi import split_neutral_edges
 
 PARTNERS = dict(zip("()[]“”", ")(][”“", strict=True))
 PUNCTUATION_CLASSES = str.maketrans({char: min(char, partner) for char, partner in PARTNERS.items()})
@@ -88,7 +89,9 @@ def _source_visual(block, start: int, stop: int) -> set[str]:
     whole = text_of(block)[start:stop]
     directed = []
     offset = 0
-    for run in block.runs:
+    # Only the core of a non-Hebrew run may be read left to right. Embedding the whole run would also accept edge
+    # punctuation drawn on the wrong side ("3. " losing its space), which is how that writer bug passed this check.
+    for run in split_neutral_edges(block.runs):
         end = offset + len(run.text)
         if offset < stop and end > start:
             part = run.text[max(start-offset, 0):min(stop-offset, len(run.text))]
