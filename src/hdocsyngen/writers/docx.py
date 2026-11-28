@@ -15,6 +15,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from ..layout import printed
 from ..tree import Document, Heading, NoteAnchor, PageBreak, Paragraph, Run, Table, twin_colours
+from .bidi import split_neutral_edges
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -73,7 +74,7 @@ def _runs_with_anchors(runs: list[Run], anchors: list[NoteAnchor], notes: _Notes
                        colour: str | None = None) -> str:
     pending = sorted(anchors, key=lambda a: a.offset)
     out, pos = [], 0
-    for r in runs:
+    for r in split_neutral_edges(runs):
         if r.field is not None:
             out.append(_run(r, colour))
             continue
