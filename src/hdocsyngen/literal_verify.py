@@ -13,7 +13,6 @@ from .pdfcheck import Glyph, _chars
 from .readers.literal_pdf import matching_glyph, painted_pages, pdfminer_pages, position_index
 from .readers.pdf_read import poppler_pages
 from .tree import Document, Heading, PageBreak, Paragraph, text_of, validate
-from .writers.bidi import split_neutral_edges
 
 PARTNERS = dict(zip("()[]“”", ")(][”“", strict=True))
 PUNCTUATION_CLASSES = str.maketrans({char: min(char, partner) for char, partner in PARTNERS.items()})
@@ -83,25 +82,19 @@ def _visual_rows(glyphs: list[Glyph]) -> list[list[Glyph]]:
 
 
 def _source_visual(block, start: int, stop: int) -> set[str]:
+    """The accepted visual orders of a line: the plain Unicode bidi display of its logical text, right-to-left base.
+
+    No variant takes the runs' languages into account. The writers must reproduce plain bidi; accepting "this run is
+    left to right" is how "3. " without its space and "45,345 ₪" with the sign on the wrong side passed this check.
+    """
     from bidi import get_display as paired_display
     from bidi.algorithm import get_display
 
     whole = text_of(block)[start:stop]
-    directed = []
-    offset = 0
-    # Only the core of a non-Hebrew run may be read left to right. Embedding the whole run would also accept edge
-    # punctuation drawn on the wrong side ("3. " losing its space), which is how that writer bug passed this check.
-    for run in split_neutral_edges(block.runs):
-        end = offset + len(run.text)
-        if offset < stop and end > start:
-            part = run.text[max(start-offset, 0):min(stop-offset, len(run.text))]
-            directed.append(part if run.lang == "he" else "\u202a" + part + "\u202c")
-        offset = end
     # Legacy display applies mirroring. The paired-bracket implementation also
     # supplies logical glyph-codepoint order for native producer text layers.
     return {
         literal(get_display(whole, base_dir="R")),
-        literal(get_display("".join(directed), base_dir="R")),
         literal(paired_display(whole, base_dir="R").translate(READER_CONTROLS)),
     }
 

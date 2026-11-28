@@ -17,8 +17,13 @@ def accepted(runs):
     # a full stop after a number that ends a sentence belongs on its left
     ([Run("אבג "), Run("14:27.", "num"), Run(" דהו")], "והד.14:27גבא", "והד14:27.גבא"),
     ([Run("4) ", "num"), Run("אבג")], "גבא(4", "גבא4)"),
+    # a currency sign apart from its number is a neutral: it goes to the number's left, not where an LTR unit puts it
+    ([Run("אבג "), Run("45,345 ₪", "num", kind="amount")], "₪45,345גבא", "45,345₪גבא"),
+    ([Run("אבג "), Run("₪ 1,443", "num", kind="amount")], "1,443₪גבא", "₪1,443גבא"),
+    # two numbers apart from each other run right to left
+    ([Run("אבג "), Run("12 34", "num")], "3412גבא", "1234גבא"),
 ])
-def test_edge_punctuation_on_the_wrong_side_is_rejected(runs, right, wrong):
+def test_only_the_plain_bidi_order_is_accepted(runs, right, wrong):
     got = accepted(runs)
     assert literal(right) in got
     assert literal(wrong) not in got
