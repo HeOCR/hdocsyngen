@@ -12,6 +12,7 @@ and prove that the gold survived each program. The gold is exact because we wrot
 - Hebrew counting and the `model` numbering labels;
 - generated values;
 - the `tender`, `report` and `tables` templates (`tables`: see [docs/tables_forms_design.md](docs/tables_forms_design.md));
+- the [fictional procurement corpus](docs/procurement/README.md) for rotation, page-box, number and table regression tests;
 - the `layouts` template: one printed page with margin headings, unruled tables, two-column lists, dotted fill-in
   lines with captions, two-column running prose, dense pages of separate nearby text, signature rows, a split running foot and footnotes. Its layout hints are drawn by the HTML
   writer only (Chrome), and the tree order is the reading order;
