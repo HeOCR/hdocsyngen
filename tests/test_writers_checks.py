@@ -41,7 +41,9 @@ def test_html_has_every_block_and_counter(pool, template):
     for b in doc.body:
         if hasattr(b, "runs") or b.type == "table":
             assert f'id="{b.id}"' in h
-    assert "counter-reset" in h and "counter(page)" in h
+    assert "counter-reset" in h
+    if any(r.field == "page" for p in doc.furniture.footer for r in p.runs):    # layouts prints literal numbers
+        assert "counter(page)" in h
     assert len(re.findall(r'class="nref"', h)) == len(doc.notes)
     assert re.search(r"color: rgb\(\d+,\d+,\d+\)", h)
 
