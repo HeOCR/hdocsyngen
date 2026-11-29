@@ -91,14 +91,15 @@ def _numbering_css(doc: Document) -> str:
     return f"body {{ counter-reset: {' '.join(resets)}; }}\n" + "\n".join(rules)
 
 
-def _runs(runs: list[Run], anchors, note_no: dict[str, int]) -> str:
+def _runs(runs: list[Run], anchors, note_no: dict[str, int], isolate: bool = True) -> str:
     out, pos = [], 0
     pending = sorted(anchors, key=lambda a: a.offset)
-    runs = split_neutral_edges(runs)
+    if isolate:
+        runs = split_neutral_edges(runs)
 
     def span(r: Run, text: str) -> str:
         t = escape(text)
-        if r.lang != "he":
+        if isolate and r.lang != "he":
             t = f'<bdi dir="ltr">{t}</bdi>' if r.lang == "en" else f"<bdi>{t}</bdi>"
         if r.bold:
             t = f"<b>{t}</b>"
@@ -150,6 +151,10 @@ def _embedded_faces(family: str, faces: tuple[FontFile, ...]) -> str:
 def write(doc: Document, twin: bool = False, *, embedded_fonts: tuple[FontFile, ...] = (),
           page_layout: bool = False, second_column_at: str | None = None, inline_note_marks: bool = False) -> bytes:
     colours = twin_colours(doc) if twin else {}
+    # `layouts` pages are plain text in a right-to-left block, so the browser draws plain Unicode bidi, which is what
+    # the labels assume. An isolate around a left-to-right run hides its letters from the brackets and neighbours
+    # outside it, and the drawn order then differs from plain bidi in mixed-direction prose.
+    isolate = not doc.meta.template.startswith("layouts:")
     nums = {n.id: n for n in doc.nums}
     note_no, seen_nums = {}, set()
 
@@ -186,7 +191,7 @@ def write(doc: Document, twin: bool = False, *, embedded_fonts: tuple[FontFile, 
 
     def para(p, tag: str | None = None) -> str:
         tag = tag or (f"h{p.level}" if isinstance(p, Heading) else "p")
-        return f'<{tag} id="{p.id}"{classes(p)}{style(p)}>{_runs(p.runs, p.notes, note_no)}</{tag}>'
+        return f'<{tag} id="{p.id}"{classes(p)}{style(p)}>{_runs(p.runs, p.notes, note_no, isolate)}</{tag}>'
 
     body = []
     if second_column_at is not None:

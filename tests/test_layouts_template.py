@@ -5,7 +5,7 @@ import pytest
 
 from hdocsyngen.templates import build
 from hdocsyngen.textpool import TextPool
-from hdocsyngen.tree import Paragraph, text_of, validate
+from hdocsyngen.tree import Paragraph, iter_paragraphs, text_of, validate
 from hdocsyngen.writers import html
 
 
@@ -51,3 +51,12 @@ def test_prose_columns_share_one_container_and_keep_paragraphs_whole(pool):
     assert page.count('<div class="prose-cols">') == 1 and "break-inside: avoid" in page
     styles = [b.style for b in doc.body if isinstance(b, Paragraph)]
     assert styles[0] == "sub-head" and set(styles[1:]) <= {"col-prose", "col-prose-more", "col-head"}
+
+
+def test_layouts_draw_plain_bidi_with_straight_quotes(pool):
+    pool.sentences[0].text = "זה \u201dציטוט\u201c קצר מאוד לבדיקה (abc 12)"
+    for doc in _docs(pool):
+        assert "<bdi" not in html.write(doc).decode()
+        for _, p in iter_paragraphs(doc):
+            assert not set(text_of(p)) & set("\u201c\u201d\u201e\u201f")
+    assert "<bdi" in html.write(build("tender", "d", 2, pool)).decode()
