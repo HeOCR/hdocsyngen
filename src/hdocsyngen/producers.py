@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 import plistlib
 import shutil
@@ -31,11 +32,25 @@ class VersionChanged(ProducerError):
     pass
 
 
+_COMMAND_SCOPE = ContextVar("producer_command_scope", default=None)
+
+
+@contextmanager
+def command_scope(runner):
+    token = _COMMAND_SCOPE.set(runner)
+    try:
+        yield
+    finally:
+        _COMMAND_SCOPE.reset(token)
+
+
 def _sha(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
 def _run(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
+    if runner := _COMMAND_SCOPE.get():
+        return runner(cmd, timeout)
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
@@ -98,10 +113,26 @@ def _word_bridge():
             yield Path(scratch)
 
 
-def word_convert(docx: Path, out_dir: Path, outputs=("pdf", "docx", "labels"), timeout: int = 240) -> dict:
+WORD_OFFLINE_OPTIONS = '''
+  if (count of documents) is not 0 then error "Word export session must be empty"
+  set automation security to msoAutomationSecurityForceDisable
+  set update links at open of settings to false
+  if automation security is not msoAutomationSecurityForceDisable then error "macro security unavailable"
+  if update links at open of settings is not false then error "link setting unavailable"
+  try
+    set update links at print of settings to false
+  end try
+  try
+    set update fields at print of settings to false
+  end try
+'''
+
+
+def word_convert(docx: Path, out_dir: Path, outputs=("pdf", "docx", "labels"), timeout: int = 240,
+                 *, safe_open: bool = False) -> dict:
     """Use Word's local save-as PDF or DOCX and native list strings."""
     formats = {"pdf": "format PDF", "docx": "format document"}
-    if set(outputs) - (formats.keys() | {"labels"}):
+    if set(outputs) - (formats.keys() | {"labels"}) or (safe_open and outputs != ("pdf",)):
         raise ValueError("Unsupported Word export")
     stem = docx.stem
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -109,7 +140,7 @@ def word_convert(docx: Path, out_dir: Path, outputs=("pdf", "docx", "labels"), t
     with _word_bridge() as bridge:
         v0, b0 = word_version(), word_bundle_version()
         # Word can already have an unrelated document with the same name.
-        src = bridge / f"{bridge.name}-{stem}.docx"
+        src = bridge / f"{bridge.name}-{stem}{docx.suffix}"
         shutil.copyfile(docx, src)
         targets = {
             ext: bridge / (f"{src.stem}.word.docx" if ext == "docx" else f"{stem}.word.pdf")
@@ -128,8 +159,11 @@ def word_convert(docx: Path, out_dir: Path, outputs=("pdf", "docx", "labels"), t
                 saves.append(f"    if exists {renamed} then set d to {renamed}")
         save_script = "\n".join(saves)
         labels = LABELS_SCRIPT if "labels" in outputs else '  set out to ""\n'
+        security = WORD_OFFLINE_OPTIONS if safe_open else ""
+        open_options = " with read only without confirm conversions" if safe_open else ""
         script = f'''tell application "Microsoft Word"
-  open file name {filepath(src)} without add to recent files
+{security}
+  open file name {filepath(src)}{open_options} without add to recent files
   set d to document {filepath(Path(src.name))}
   try
 {labels}
@@ -177,16 +211,25 @@ SOFFICE = shutil.which("soffice") or "/Applications/LibreOffice.app/Contents/Mac
 LO_PDF = 'pdf:writer_pdf_Export:{"EmbedStandardFonts":{"type":"boolean","value":"true"}}'
 
 
+LO_HTML = "html:HTML (StarWriter)"
+
+
 def lo_version() -> str:
     return _run([SOFFICE, "--version"], 60).stdout.strip()
 
 
-def lo_convert(docx: Path, out_dir: Path, outputs=("pdf", "docx", "txt"), timeout: int = 180) -> dict:
+def lo_convert(docx: Path, out_dir: Path, outputs=("pdf", "docx", "txt"), timeout: int = 180,
+               *, profile_settings: bytes | None = None) -> dict:
     v0 = lo_version()
     out_dir.mkdir(parents=True, exist_ok=True)
-    filters = {"pdf": (LO_PDF, ".pdf"), "docx": ('docx:MS Word 2007 XML', ".docx"), "txt": ("txt:Text (encoded):UTF8", ".txt")}
+    filters = {"pdf": (LO_PDF, ".pdf"), "docx": ('docx:MS Word 2007 XML', ".docx"), "txt": ("txt:Text (encoded):UTF8", ".txt"),
+               "html": (LO_HTML, ".html")}
     files, secs = {}, 0.0
     with tempfile.TemporaryDirectory() as profile, tempfile.TemporaryDirectory() as tmp:
+        if profile_settings is not None:
+            user = Path(profile) / "user"
+            user.mkdir()
+            (user / "registrymodifications.xcu").write_bytes(profile_settings)
         for o in outputs:
             flt, ext = filters[o]
             t0 = time.time()
@@ -196,9 +239,17 @@ def lo_convert(docx: Path, out_dir: Path, outputs=("pdf", "docx", "txt"), timeou
             p = Path(tmp) / f"{docx.stem}{ext}"
             if not p.exists():
                 raise ProducerError(f"LibreOffice wrote no {o} for {docx.name}")
-            dst = out_dir / f"{docx.stem}.lo{ext}"
+            dst = out_dir / (p.name if o == "html" else f"{docx.stem}.lo{ext}")
             shutil.move(p, dst)
             files[o] = {"path": dst.name, "sha256": _sha(dst)}
+            if o == "html":
+                assets = {}
+                for asset in Path(tmp).iterdir():
+                    if asset.is_file() and asset.name.startswith(docx.stem + "_html_"):
+                        saved = out_dir / asset.name
+                        shutil.move(asset, saved)
+                        assets[saved.name] = _sha(saved)
+                files[o]["assets"] = assets
     v1 = lo_version()
     if v1 != v0:
         raise VersionChanged(f"LibreOffice {v0} -> {v1}")
@@ -224,14 +275,17 @@ def chrome_version() -> str:
     return _run([str(chrome_binary()), "--version"], 60).stdout.strip()
 
 
+CHROME_FLAGS = ("--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+            "--disable-background-networking", "--disable-component-update", "--disable-sync",
+            "--host-resolver-rules=MAP * ~NOTFOUND", "--no-pdf-header-footer",
+            "--run-all-compositor-stages-before-draw")
+
+
 def chrome_convert(html: Path, out_dir: Path, timeout: int = 120) -> dict:
     v0 = chrome_version()
     out_dir.mkdir(parents=True, exist_ok=True)
     dst = (out_dir / f"{html.stem}.chrome.pdf").resolve()
-    opts = ["--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-            "--disable-background-networking", "--disable-component-update", "--disable-sync",
-            "--host-resolver-rules=MAP * ~NOTFOUND", "--no-pdf-header-footer",
-            "--run-all-compositor-stages-before-draw"]
+    opts = list(CHROME_FLAGS)
     with tempfile.TemporaryDirectory() as scratch:
         temp = Path(scratch)
         fresh_pdf = temp / "output.pdf"

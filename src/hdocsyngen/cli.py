@@ -114,6 +114,26 @@ def cmd_pilot_matrix(a) -> int:
     return 0
 
 
+def cmd_pdf_d_e(a) -> int:
+    from . import pdf_e
+    from .pdf_e_safety import IsolationError
+
+    try:
+        if a.phase == "pin":
+            pdf_e.pin(a.adapter, a.scope, a.out)
+        else:
+            pdf_e.run(a.input_list, a.list_sha256, a.chain_pin, a.chain_pin_sha256,
+                      a.source_root, a.adapter, a.out)
+    except IsolationError as error:
+        print(f"PDF-D E blocked: {error}", file=sys.stderr)
+        return 1
+    except Exception as error:
+        # Producer or parser diagnostics can include local paths or source text.
+        print(f"PDF-D E aborted ({type(error).__name__})", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_pdf_d_g(a) -> int:
     from .pdf_d import run
     from .pdf_d_faults import FAULTS
@@ -193,6 +213,19 @@ def main(argv: list[str] | None = None) -> int:
     pm.add_argument("--tessdata", type=Path, required=True, help="same directory as TESSDATA_PREFIX")
     pm.add_argument("--limit", type=int, help="only the first N native slots, for timing or smoke tests")
     pm.set_defaults(func=cmd_pilot_matrix)
+    part_e = sub.add_parser("pdf-d-e", help="pin or run the offline PDF-D E chains")
+    steps = part_e.add_subparsers(dest="phase", required=True)
+    pin = steps.add_parser("pin", help="freeze app, options, font and adapter identities")
+    pin.add_argument("--adapter", type=Path, required=True)
+    pin.add_argument("--scope", choices=("synthetic", "published"), required=True)
+    pin.add_argument("--out", type=Path, required=True)
+    pin.set_defaults(func=cmd_pdf_d_e)
+    part_e_run = steps.add_parser("run", help="run a pinned list under host network isolation")
+    for name in ("input-list", "chain-pin", "source-root", "adapter", "out"):
+        part_e_run.add_argument("--" + name, type=Path, required=True)
+    for name in ("list-sha256", "chain-pin-sha256"):
+        part_e_run.add_argument("--" + name, required=True)
+    part_e_run.set_defaults(func=cmd_pdf_d_e)
     generated = sub.add_parser("pdf-d-g", help="build a source-verified PDF-D G matrix of invented PDFs")
     generated.add_argument("--seed", type=int, default=29202801)
     generated.add_argument("--count", type=int, default=25)
