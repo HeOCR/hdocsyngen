@@ -122,6 +122,14 @@ def cmd_native_pilot(a) -> int:
     return 1 if result["failures"] else 0
 
 
+def cmd_procurement(a) -> int:
+    from .procurement import generate
+
+    result = generate(a.seed, a.count, a.out, a.font, a.scanifier)
+    print(json.dumps(result["counts"], sort_keys=True))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="hdocsyngen")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -175,6 +183,13 @@ def main(argv: list[str] | None = None) -> int:
     native.add_argument("--layout-plan", type=Path,
                         help="JSON object mapping one-page tree IDs to the first left-column block ID or null")
     native.set_defaults(func=cmd_native_pilot)
+    fixture = sub.add_parser("procurement", help="build verified fictional procurement fixtures")
+    fixture.add_argument("--seed", type=int, default=20261129)
+    fixture.add_argument("--count", type=int, default=60)
+    fixture.add_argument("--font", type=Path, required=True, help="open Hebrew TrueType font")
+    fixture.add_argument("--scanifier", type=Path, required=True, help="checkout of HeOCR/hocrsyngen")
+    fixture.add_argument("--out", type=Path, required=True, help="new output directory")
+    fixture.set_defaults(func=cmd_procurement)
     a = ap.parse_args(argv)
     if a.cmd == "pdf-readback" and (a.tree is None) != (a.twin is None):
         r.error("--tree and --twin must be supplied together")
