@@ -1,0 +1,43 @@
+import re
+from pathlib import Path
+
+import pytest
+
+from hdocsyngen.templates import build
+from hdocsyngen.textpool import TextPool
+from hdocsyngen.tree import Paragraph, text_of, validate
+from hdocsyngen.writers import html
+
+
+@pytest.fixture
+def pool():
+    return TextPool.load(Path(__file__).parent / "data" / "invented_pool.jsonl")
+
+
+def _docs(pool, n=60):
+    return [build("layouts", f"d{seed}", seed, pool) for seed in range(n)]
+
+
+def test_layouts_are_valid_repeatable_and_split_the_foot(pool):
+    for doc in _docs(pool):
+        assert validate(doc) == []
+        assert sorted(p.style for p in doc.furniture.footer) == ["foot-end", "foot-start"]
+        page = html.write(doc).decode()
+        assert "@bottom-right" in page and "@bottom-left" in page and "@bottom-center" not in page
+        assert doc == build("layouts", doc.doc_id, doc.meta.seed, pool)
+
+
+def test_two_column_list_is_one_container_and_layout_css_follows_use(pool):
+    doc = next(d for d in _docs(pool) if "columns" in d.meta.template)
+    page = html.write(doc).decode()
+    items = [b for b in doc.body if isinstance(b, Paragraph) and b.style == "twocol"]
+    assert len(items) % 2 == 0 and page.count('<div class="twocol-list">') == 1
+    assert "column-count: 2" in page
+    assert "column-count: 2" not in html.write(build("tender", "d", 2, pool)).decode()
+
+
+def test_margin_head_precedes_the_section_it_heads(pool):
+    for doc in _docs(pool):
+        for i, block in enumerate(doc.body):
+            if isinstance(block, Paragraph) and block.style == "margin-head":
+                assert re.match(r"\d+\. ", text_of(doc.body[i + 1]))

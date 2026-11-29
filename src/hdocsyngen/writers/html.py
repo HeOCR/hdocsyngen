@@ -26,6 +26,26 @@ from .bidi import split_neutral_edges
 
 CSS_FMT = {"decimal": "decimal", "hebrew1": "hebrew", "lowerLetter": "lower-latin"}
 ALIGN = {"start": "start", "justify": "justify", "center": "center", "end": "end"}
+# Page-layout hints (templates/layouts.py), added only to documents that use the style.
+LAYOUT_CSS = {
+    "margin-head": "body { padding-right: 29mm; }\n"
+                   ".margin-head { float: right; clear: right; width: 24mm; margin: 0 -29mm 0.4em 0; "
+                   "font-size: .84em; line-height: 1.2; }\n",
+    "indent-first": ".indent-first { text-indent: 2.4em; }\n",
+    "subitem": ".subitem { margin-inline-start: 4.5em; }\n",
+    "sub-head": ".sub-head { font-weight: bold; font-size: 1.12em; margin: 0.25em 0; }\n",
+    "part-head": ".part-head { font-weight: bold; margin-top: 0.8em; }\n",
+    "twocol": ".twocol-list { column-count: 2; column-gap: 28mm; width: 72%; margin: 0.6em auto; }\n"
+              ".twocol { break-inside: avoid; margin: 0 0 0.3em 0; }\n",
+    "caption": ".caption { font-size: .82em; }\n",
+    "dotline": ".dotline { white-space: nowrap; margin-top: 0.7em !important; }\n",
+    "uline": ".uline { text-decoration: underline; }\n",
+    "field": ".field { margin-bottom: 0.65em; }\n",
+    "check": ".check::before { content: ''; display: inline-block; width: .72em; height: .72em; "
+             "border: .6pt solid #000; margin-inline-end: .7em; }\n",
+    "spaced": ".spaced { letter-spacing: .32em; margin: 1em 0 0 0; padding-left: 8mm; }\n",
+    "signer-role": ".signer-role { padding-left: 16mm; }\n",
+}
 
 
 def _css_label(abstract_id: int, levels, lvl: int) -> str:
@@ -164,7 +184,12 @@ def write(doc: Document, twin: bool = False, *, embedded_fonts: tuple[FontFile, 
     body = []
     if second_column_at is not None:
         body.append('<main class="page-columns"><section>')
+    in_twocol = False
     for b in doc.body:
+        twocol = isinstance(b, Paragraph) and b.style == "twocol"
+        if twocol != in_twocol:
+            body.append('<div class="twocol-list">' if twocol else "</div>")
+            in_twocol = twocol
         if b.id == second_column_at:
             body.append("</section><section>")
         if isinstance(b, PageBreak):
@@ -196,6 +221,8 @@ def write(doc: Document, twin: bool = False, *, embedded_fonts: tuple[FontFile, 
                         + f"<tbody>{'' if (thead and b.repeat_header) else thead}{tbody}</tbody></table>")
         else:
             body.append(para(b))
+    if in_twocol:
+        body.append("</div>")
     if second_column_at is not None:
         body.append("</section></main>")
     if doc.notes:
@@ -222,12 +249,24 @@ def write(doc: Document, twin: bool = False, *, embedded_fonts: tuple[FontFile, 
     def box_colour(paras) -> str:
         return ("color: rgb(%d,%d,%d);" % colours[paras[0].id]) if (paras and paras[0].id in colours) else ""
 
+    def footer_boxes() -> str:
+        """One centred foot, or two boxes when the paragraphs ask for the two sides (RTL: start is the right)."""
+        sides = {"foot-start": "bottom-right", "foot-end": "bottom-left"}
+        split = [p for p in doc.furniture.footer if p.style in sides]
+        groups = [(sides[p.style], [p]) for p in split] if split else [("bottom-center", doc.furniture.footer)]
+        if split and len(split) != len(doc.furniture.footer):
+            raise ValueError("A split foot needs a side on every footer paragraph")
+        return "\n".join(
+            f'  @{where} {{ content: {margin_box(paras)}; font-family: "{doc.meta.font}"; '
+            f'font-size: {doc.meta.font_size_pt - 2}pt; white-space: nowrap; {box_colour(paras)} }}'
+            for where, paras in groups)
+
     m = doc.meta
     size = "A4" if m.page == "A4" else "letter"
     css = f"""
 @page {{ size: {size} {m.orientation}; margin: 2cm 2cm 2cm 2cm;
   @top-center {{ content: {margin_box(doc.furniture.header)}; font-family: "{m.font}"; font-size: {m.font_size_pt - 2}pt; {box_colour(doc.furniture.header)} }}
-  @bottom-center {{ content: {margin_box(doc.furniture.footer)}; font-family: "{m.font}"; font-size: {m.font_size_pt - 2}pt; {box_colour(doc.furniture.footer)} }} }}
+{footer_boxes()} }}
 html {{ font-family: "{m.font}"; font-size: {m.font_size_pt}pt; }}
 body {{ margin: 0; line-height: 1.3; }}
 p, div {{ margin: 0 0 0.5em 0; }}
@@ -262,6 +301,8 @@ thead {{ display: table-header-group; }} tr {{ break-inside: avoid; }}
 .letterhead { border-bottom: .5pt solid #555; padding-bottom: .35em; margin-bottom: .75em; font-weight: bold; }
 .list { margin-inline-start: 4mm; }
 """
+    styles = {p.style for _, p in iter_paragraphs(doc) if isinstance(p, Paragraph)}
+    css += "".join(rule for name, rule in LAYOUT_CSS.items() if name in styles)
     policy = ""
     if embedded_fonts:
         css = _embedded_faces(m.font, embedded_fonts) + css
