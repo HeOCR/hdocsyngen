@@ -60,3 +60,18 @@ def test_layouts_draw_plain_bidi_with_straight_quotes(pool):
         for _, p in iter_paragraphs(doc):
             assert not set(text_of(p)) & set("\u201c\u201d\u201e\u201f")
     assert "<bdi" in html.write(build("tender", "d", 2, pool)).decode()
+
+
+def test_dense_plan_is_valid_and_keeps_cells_in_order(pool):
+    docs = [d for d in _docs(pool, 200) if d.meta.template == "layouts:dense"]
+    assert docs
+    styles = set()
+    for doc in docs:
+        assert validate(doc) == []
+        page = html.write(doc).decode()
+        for _, p in iter_paragraphs(doc):
+            styles.add(p.style)
+            assert text_of(p)
+        assert "<bdi" not in page
+    assert {"dense-plain", "dense-small", "dense-boxed", "dense-bar"} <= styles
+    assert "dense" not in html.write(build("tender", "d", 2, pool)).decode()

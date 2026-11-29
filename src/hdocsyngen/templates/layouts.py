@@ -2,7 +2,9 @@
 
 Margin headings beside numbered sections, unruled tables with a ruled header line, two-column lists, dotted fill-in
 lines with captions under them, signature rows, inline blanks, check boxes, centred sub-headings, a split running
-foot and a footnote. Running prose may be set in two columns, right first.
+foot and a footnote. Running prose may be set in two columns, right first. The `dense` plan sets separate pieces of text close together
+(side blocks, uneven columns, boxed grids, barred groups, tight paragraphs); where unruled pieces sit side by side,
+their reading order is not marked on the page.
 The tree order is the reading order: a margin heading comes just before the section it heads,
 a two-column list is numbered down its columns and read column by column, and a form row is read cell by cell from the right.
 
@@ -20,7 +22,7 @@ from . import Builder, table_from_rows
 
 _HEBREW_WORD = re.compile("[א-ת]{2}")
 _CURLY_DOUBLE = str.maketrans({c: '"' for c in "\u201c\u201d\u201e\u201f"})
-KINDS = ("prose", "regulation", "schedule", "columns", "form", "approval")
+KINDS = ("dense", "prose", "regulation", "schedule", "columns", "form", "approval")
 FONTS = ["Frank Ruhl Libre", "Frank Ruehl CLM", "David Libre", "David CLM", "Hadasim CLM", "Noto Serif Hebrew",
          "Miriam Libre", "Noto Sans Hebrew", "Assistant"]
 FIELD_LABELS = ["שם מלא", "מספר זהות", "מספר דרכון", "כתובת למשלוח דואר", "מספר טלפון", "דואר אלקטרוני",
@@ -143,6 +145,72 @@ def prose_columns(b: Builder, budget: int) -> list:
     return body
 
 
+# ---- dense: separate pieces of text set close together, as stationery and notices do ----
+
+def _cell_table(b: Builder, cells: list[list[Paragraph]], widths: list[float], ruled: str = "none") -> Table:
+    """A one-row table whose cells hold several paragraphs each, start (right) cell first."""
+    table = table_from_rows(b, [["" for _ in cells]], header_rows=0, ruled=ruled, col_widths=widths)
+    for cell, paragraphs in zip(table.cells, cells, strict=True):
+        cell.paragraphs = paragraphs
+    return table
+
+
+def _stack(b: Builder, n: int, lo: int, hi: int, style: str, align: str = "start") -> list[Paragraph]:
+    return [b.para([Run(_phrase(b, lo, hi))], style=style, align=align) for _ in range(n)]
+
+
+def _side_blocks(b: Builder) -> tuple[list, int]:
+    """Stationery-like blocks of short lines side by side, each at its own size and height."""
+    n = b.rng.choice([2, 3, 3])
+    styles = b.rng.sample(["dense-plain", "dense-small", "dense-drop"], n)
+    cells = [_stack(b, b.rng.randint(2, 5), 1, 3 if n == 3 else 5, style) for style in styles]
+    return [_cell_table(b, cells, [b.rng.uniform(.8, 1.3) for _ in cells])], 40
+
+
+def _uneven_columns(b: Builder) -> tuple[list, int]:
+    """Two short justified texts with a narrow gutter and sizes that keep their baselines apart."""
+    styles = b.rng.choice([("dense-plain", "dense-small"), ("dense-small", "dense-plain"),
+                           ("dense-plain", "dense-drop"), ("dense-drop", "dense-small")])
+    cells = [[b.para(_prose(b, 14, 34), style=style, align="justify")] for style in styles]
+    return [_cell_table(b, cells, [b.rng.uniform(.7, 1.4), 1.0])], 60
+
+
+def _boxed_grid(b: Builder) -> tuple[list, int]:
+    """A ruled grid whose cells hold different numbers of lines, centred, so rows don't line up across cells."""
+    cols = b.rng.choice([2, 3, 4])
+    rows = b.rng.randint(1, 3)
+    table = table_from_rows(b, [["" for _ in range(cols)] for _ in range(rows)], header_rows=0, ruled="all")
+    for cell in table.cells:
+        cell.paragraphs = _stack(b, b.rng.randint(1, 3), 1, 6 - cols, "dense-boxed")
+    return [table], 14 * rows * cols
+
+
+def _barred_group(b: Builder) -> tuple[list, int]:
+    """A short label beside several lines that a vertical bar groups."""
+    label = [b.para([Run(_phrase(b, 1, 3))], style="dense-label")]
+    lines = _stack(b, b.rng.randint(3, 6), 2, 6, "dense-bar")
+    return [_cell_table(b, [label, lines], [1.0, b.rng.uniform(1.8, 2.8)])], 40
+
+
+def _tight_text(b: Builder) -> tuple[list, int]:
+    """Paragraphs with almost no leading or space between them, in two sizes."""
+    out = [b.para(_prose(b, 18, 40), style=b.rng.choice(["dense-tight", "dense-tight-small"]), align="justify")
+           for _ in range(b.rng.randint(2, 4))]
+    return out, 30 * len(out)
+
+
+def dense(b: Builder, budget: int) -> list:
+    makers = [_side_blocks, _uneven_columns, _boxed_grid, _barred_group, _tight_text]
+    body, used, queue = [], 0, []
+    while used < budget:
+        if not queue:
+            queue = b.rng.sample(makers, len(makers))
+        blocks, words = queue.pop()(b)
+        body += blocks
+        used += words
+    return body
+
+
 def _caption_table(b: Builder, captions: list[str]) -> Table:
     n = len(captions)
     lo, hi = {3: (24, 40), 4: (18, 26)}[n]
@@ -208,12 +276,13 @@ def approval(b: Builder, budget: int) -> list:
     return body
 
 
-SECTIONS = {"prose": prose_columns, "regulation": regulation, "schedule": schedule, "columns": columns, "form": form, "approval": approval}
+SECTIONS = {"dense": dense, "prose": prose_columns, "regulation": regulation, "schedule": schedule, "columns": columns, "form": form, "approval": approval}
 # page plans: (section kinds, word budget per section)
 PLANS = [(("regulation",), (330,)), (("regulation",), (330,)), (("regulation", "schedule"), (110, 150)),
          (("schedule",), (260,)), (("approval", "columns"), (60, 110)), (("regulation", "columns"), (120, 100)),
          (("form",), (300,)), (("form",), (300,)), (("form", "approval"), (150, 60)),
-         (("prose",), (520,)), (("prose",), (520,))]
+         (("prose",), (520,)), (("prose",), (520,)),
+         (("dense",), (300,)), (("dense",), (300,)), (("dense", "regulation"), (180, 90))]
 
 
 def build(doc_id: str, seed: int, pool: TextPool) -> Document:
