@@ -44,6 +44,16 @@ LAYOUT_CSS = {
                  ".prose-cols > p { break-inside: avoid; }\n",
     "col-prose-more": ".col-prose-more { text-indent: 1.6em; }\n",
     "col-head": ".col-head { font-weight: bold; text-align: center; break-after: avoid; }\n",
+    # the dense plan: a narrow gutter (any dense style turns it on) and the pieces' own sizes and offsets
+    "dense-plain": ".dense-plain { margin: 0; line-height: 1.12; }\n",
+    "dense-small": ".dense-small { margin: 0; font-size: .76em; line-height: 1.06; }\n",
+    "dense-drop": ".dense-drop { margin: 0; font-size: .9em; line-height: 1.1; position: relative; top: .55em; }\n",
+    "dense-boxed": ".dense-boxed { margin: 0; font-size: .86em; line-height: 1.08; }\n"
+                   "td:has(> .dense-boxed) { vertical-align: middle !important; }\n",
+    "dense-label": "td:has(> .dense-label) { vertical-align: middle !important; }\n.dense-label { font-weight: bold; }\n",
+    "dense-bar": ".dense-bar { margin: 0; padding-right: 4pt; border-right: .9pt solid #000; line-height: 1.1; }\n",
+    "dense-tight": ".dense-tight { margin: 0; line-height: 1.0; }\n",
+    "dense-tight-small": ".dense-tight-small { margin: 0; font-size: .8em; line-height: 1.0; }\n",
     "caption": ".caption { font-size: .82em; }\n",
     "dotline": ".dotline { white-space: nowrap; margin-top: 0.7em !important; }\n",
     "uline": ".uline { text-decoration: underline; }\n",
@@ -315,6 +325,8 @@ thead {{ display: table-header-group; }} tr {{ break-inside: avoid; }}
 """
     styles = {p.style for _, p in iter_paragraphs(doc) if isinstance(p, Paragraph)}
     css += "".join(rule for name, rule in LAYOUT_CSS.items() if name in styles)
+    if any(name and name.startswith("dense-") for name in styles):
+        css += "table:has(.dense-plain, .dense-small, .dense-drop, .dense-bar) td { padding: 0 2pt; }\n"
     policy = ""
     if embedded_fonts:
         css = _embedded_faces(m.font, embedded_fonts) + css
