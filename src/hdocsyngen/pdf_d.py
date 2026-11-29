@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from math import ceil, floor
 from pathlib import Path
 
 from . import producers
@@ -125,6 +126,20 @@ def _number_boxes(lines, physical, blocks, block_kinds):
     return tokens
 
 
+def verify_ink(page, glyphs):
+    import fitz
+    import numpy as np
+
+    raster = page.get_pixmap(dpi=144, colorspace=fitz.csGRAY)
+    pixels = np.frombuffer(raster.samples_mv, dtype=np.uint8).reshape(raster.height, raster.width)
+    for g in glyphs:
+        left, right = max(0, floor(2 * g.x0)), min(raster.width, ceil(2 * g.x1))
+        top = max(0, floor(2 * (page.rect.height - g.y1)))
+        bottom = min(raster.height, ceil(2 * (page.rect.height - g.y0)))
+        if not (pixels[top:bottom, left:right] < 225).any():
+            raise ValueError(f"Expected visible ink at a source glyph on page {page.number+1}")
+
+
 def verify(tree, column_id, plain, twin, source_reference, font_family):
     import fitz
 
@@ -153,6 +168,7 @@ def verify(tree, column_id, plain, twin, source_reference, font_family):
                 for name in painted_fonts
             ):
                 raise ValueError("A producer used an undeclared or missing font")
+            verify_ink(page, position[index])
             page_lines, by_block = [], defaultdict(list)
             for i, source in enumerate((row for row in lines if row["page"] == index), 1):
                 zone = source["container_id"]
@@ -275,6 +291,7 @@ def run(seed, count, font, output, routes, faults, scratch):
                 "software": {name: version(name) for name in ("pypdf", "PyMuPDF", "fonttools", "reportlab",
                                                                "pypdfium2", "python-bidi")},
                 "font": {"path_name": font.name, "sha256": digest(font)},
+                "clean_ink_witness": {"dpi": 144, "gray_below": 225, "glyphs": 0},
                 "recipe_sha256": {p.name: digest(p) for p in (
                     Path(__file__), Path(__file__).with_name("pdf_d_faults.py"),
                     Path(__file__).with_name("pdf_d_writers.py"),
@@ -290,6 +307,7 @@ def run(seed, count, font, output, routes, faults, scratch):
             route = row["route"]
             truth_path = output / row["truth"]
             truth = json.loads(truth_path.read_bytes())
+            manifest["clean_ink_witness"]["glyphs"] += sum(p["verified"]["glyphs"] for p in truth["pages"])
             manifest["font"].update(truth["font"])
             build = {key: truth["producer"][key] for key in ("version", "bundle_version")
                      if key in truth["producer"]}
