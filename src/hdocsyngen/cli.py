@@ -125,8 +125,16 @@ def cmd_native_pilot(a) -> int:
 def cmd_procurement(a) -> int:
     from .procurement import generate
 
-    result = generate(a.seed, a.count, a.out, a.font, a.scanifier)
+    result = generate(a.seed, a.count, a.out, a.font, a.scanifier, line_layouts=a.line_layouts)
     print(json.dumps(result["counts"], sort_keys=True))
+    return 0
+
+
+def cmd_procurement_lines(a) -> int:
+    from .procurement_lines import export
+
+    result = export(a.corpus, a.font, a.out, a.limit)
+    print(json.dumps({key: result[key] for key in ("page_count", "line_count")}))
     return 0
 
 
@@ -189,7 +197,14 @@ def main(argv: list[str] | None = None) -> int:
     fixture.add_argument("--font", type=Path, required=True, help="open Hebrew TrueType font")
     fixture.add_argument("--scanifier", type=Path, required=True, help="checkout of HeOCR/hocrsyngen")
     fixture.add_argument("--out", type=Path, required=True, help="new output directory")
+    fixture.add_argument("--line-layouts", action="store_true", help="add targeted line-detection layouts")
     fixture.set_defaults(func=cmd_procurement)
+    lines = sub.add_parser("procurement-lines", help="verify and export per-line truth from a frozen corpus")
+    lines.add_argument("--corpus", type=Path, required=True)
+    lines.add_argument("--font", type=Path, required=True)
+    lines.add_argument("--out", type=Path, required=True)
+    lines.add_argument("--limit", type=int)
+    lines.set_defaults(func=cmd_procurement_lines)
     a = ap.parse_args(argv)
     if a.cmd == "pdf-readback" and (a.tree is None) != (a.twin is None):
         r.error("--tree and --twin must be supplied together")

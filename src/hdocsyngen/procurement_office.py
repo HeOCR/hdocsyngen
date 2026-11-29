@@ -40,7 +40,7 @@ def workbook(plans, widths, states, font):
         sheet.sheet_properties.pageSetUpPr.fitToPage = True
         sheet.page_setup.fitToWidth = sheet.page_setup.fitToHeight = 1
         sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
-        sheet.print_area = "A1:F27"
+        sheet.print_area = f"A1:F{27 + len(plan.extra)}"
         for i, width in enumerate(widths, 1):
             sheet.column_dimensions[get_column_letter(i)].width = width / 4.9
         for row, paragraph in enumerate(plan.heading, 1):
@@ -51,7 +51,8 @@ def workbook(plans, widths, states, font):
             r, c = item.r + 4, item.c + 1
             cell = sheet.cell(r, c, text_of(item.paragraphs[0]))
             cell.number_format = "@"
-            cell.border = Border(top=border, bottom=border, left=border, right=border)
+            if plan.table.ruled != "none":
+                cell.border = Border(top=border, bottom=border, left=border, right=border)
             if item.header:
                 cell.fill = PatternFill("solid", fgColor="E3EBED")
             if item.colspan > 1 or item.rowspan > 1:
@@ -60,11 +61,13 @@ def workbook(plans, widths, states, font):
         for i, (state, checkbox) in enumerate(zip(states, plan.check_labels, strict=True)):
             sheet.cell(14+i, 1, f"{state} {text_of(checkbox)}")
             sheet.merge_cells(start_row=14+i, start_column=1, end_row=14+i, end_column=6)
+        columns = 6 // len(plan.columns)
         for column, lines in enumerate(plan.columns):
             for i, paragraph in enumerate(lines):
-                sheet.cell(18+i, 1+3*column, text_of(paragraph))
-                sheet.merge_cells(start_row=18+i, start_column=1+3*column, end_row=18+i, end_column=3+3*column)
-        for i, note in enumerate(plan.notes):
+                first = 1 + columns * column
+                sheet.cell(18+i, first, text_of(paragraph))
+                sheet.merge_cells(start_row=18+i, start_column=first, end_row=18+i, end_column=first+columns-1)
+        for i, note in enumerate([*plan.notes, *(line[0] for line in plan.extra)]):
             sheet.cell(25+i, 1, text_of(note))
             sheet.merge_cells(start_row=25+i, start_column=1, end_row=25+i, end_column=6)
         for row in sheet:
