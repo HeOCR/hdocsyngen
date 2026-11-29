@@ -3,7 +3,7 @@
 Margin headings beside numbered sections, unruled tables with a ruled header line, two-column lists, dotted fill-in
 lines with captions under them, signature rows, inline blanks, check boxes, centred sub-headings, a split running
 foot and a footnote. The tree order is the reading order: a margin heading comes just before the section it heads,
-a two-column list is read column by column, and a form row is read cell by cell from the right.
+a two-column list is numbered down its columns and read column by column, and a form row is read cell by cell from the right.
 
 Layout hints are paragraph styles, which only the HTML writer draws (Chrome); the DOCX writer prints plain paragraphs.
 Prose, headings and list items come from the caller's text pool. Form labels are our own generic words (CC0).
@@ -108,7 +108,9 @@ def columns(b: Builder, budget: int) -> list:
             b.para([Run("(סעיף "), Run(str(b.rng.randint(1, 30)), "num"), Run(")")], align="center")]
     n = max(8, min(30, budget // 5))
     n += n % 2
-    items = [b.para([Run(_phrase(b, 1, 2))], style="twocol") for _ in range(n)]
+    # numbers run down the right column and go on in the left, so the page itself shows the reading order
+    mark = b.rng.choice(("{}. ", "({}) ", "({}) "))
+    items = [b.para([Run(mark.format(k), "num"), Run(_phrase(b, 1, 2))], style="twocol") for k in range(1, n + 1)]
     return body + items
 
 
