@@ -26,6 +26,9 @@ from .bidi import split_neutral_edges
 
 CSS_FMT = {"decimal": "decimal", "hebrew1": "hebrew", "lowerLetter": "lower-latin"}
 ALIGN = {"start": "start", "justify": "justify", "center": "center", "end": "end"}
+# paragraph style -> the multi-column container that consecutive paragraphs of it share
+COLUMN_BOXES = {"twocol": "twocol-list", "col-prose": "prose-cols", "col-prose-more": "prose-cols",
+                "col-head": "prose-cols"}
 # Page-layout hints (templates/layouts.py), added only to documents that use the style.
 LAYOUT_CSS = {
     "margin-head": "body { padding-right: 29mm; }\n"
@@ -37,6 +40,10 @@ LAYOUT_CSS = {
     "part-head": ".part-head { font-weight: bold; margin-top: 0.8em; }\n",
     "twocol": ".twocol-list { column-count: 2; column-gap: 28mm; width: 72%; margin: 0.6em auto; }\n"
               ".twocol { break-inside: avoid; margin: 0 0 0.3em 0; }\n",
+    "col-prose": ".prose-cols { column-count: 2; column-gap: 8mm; font-size: .94em; margin-top: 0.4em; }\n"
+                 ".prose-cols > p { break-inside: avoid; }\n",
+    "col-prose-more": ".col-prose-more { text-indent: 1.6em; }\n",
+    "col-head": ".col-head { font-weight: bold; text-align: center; break-after: avoid; }\n",
     "caption": ".caption { font-size: .82em; }\n",
     "dotline": ".dotline { white-space: nowrap; margin-top: 0.7em !important; }\n",
     "uline": ".uline { text-decoration: underline; }\n",
@@ -184,12 +191,12 @@ def write(doc: Document, twin: bool = False, *, embedded_fonts: tuple[FontFile, 
     body = []
     if second_column_at is not None:
         body.append('<main class="page-columns"><section>')
-    in_twocol = False
+    column_box = None                       # the open multi-column container, if any
     for b in doc.body:
-        twocol = isinstance(b, Paragraph) and b.style == "twocol"
-        if twocol != in_twocol:
-            body.append('<div class="twocol-list">' if twocol else "</div>")
-            in_twocol = twocol
+        wanted = COLUMN_BOXES.get(b.style) if isinstance(b, Paragraph) else None
+        if wanted != column_box:
+            body.append(("</div>" if column_box else "") + (f'<div class="{wanted}">' if wanted else ""))
+            column_box = wanted
         if b.id == second_column_at:
             body.append("</section><section>")
         if isinstance(b, PageBreak):
@@ -221,7 +228,7 @@ def write(doc: Document, twin: bool = False, *, embedded_fonts: tuple[FontFile, 
                         + f"<tbody>{'' if (thead and b.repeat_header) else thead}{tbody}</tbody></table>")
         else:
             body.append(para(b))
-    if in_twocol:
+    if column_box:
         body.append("</div>")
     if second_column_at is not None:
         body.append("</section></main>")
