@@ -114,6 +114,15 @@ def cmd_pilot_matrix(a) -> int:
     return 0
 
 
+def cmd_pdf_d_g(a) -> int:
+    from .pdf_d import run
+    from .pdf_d_faults import FAULTS
+
+    manifest = run(a.seed, a.count, a.font, a.out, a.route, a.fault or FAULTS, a.scratch)
+    print(json.dumps(manifest["counts"], sort_keys=True))
+    return 0
+
+
 def cmd_native_pilot(a) -> int:
     from .native_pilot import run
 
@@ -127,15 +136,6 @@ def cmd_procurement(a) -> int:
 
     result = generate(a.seed, a.count, a.out, a.font, a.scanifier)
     print(json.dumps(result["counts"], sort_keys=True))
-    return 0
-
-
-def cmd_pdf_d_g(a) -> int:
-    from .pdf_d import run
-    from .pdf_d_faults import FAULTS
-
-    manifest = run(a.seed, a.count, a.font, a.out, a.route, a.fault or FAULTS, a.scratch)
-    print(json.dumps(manifest["counts"], sort_keys=True))
     return 0
 
 
@@ -185,6 +185,16 @@ def main(argv: list[str] | None = None) -> int:
     pm.add_argument("--tessdata", type=Path, required=True, help="same directory as TESSDATA_PREFIX")
     pm.add_argument("--limit", type=int, help="only the first N native slots, for timing or smoke tests")
     pm.set_defaults(func=cmd_pilot_matrix)
+    generated = sub.add_parser("pdf-d-g", help="build a source-verified PDF-D G matrix of invented PDFs")
+    generated.add_argument("--seed", type=int, default=29202801)
+    generated.add_argument("--count", type=int, default=25)
+    generated.add_argument("--font", type=Path, required=True)
+    generated.add_argument("--out", type=Path, required=True)
+    generated.add_argument("--scratch", type=Path, required=True)
+    generated.add_argument("--route", action="append", choices=("word", "lo", "chrome", "quartz", "latex"))
+    from .pdf_d_faults import FAULTS
+    generated.add_argument("--fault", action="append", choices=FAULTS)
+    generated.set_defaults(func=cmd_pdf_d_g)
     native = sub.add_parser("native-pilot", help="run Word, LibreOffice and Chrome with literal per-page GT")
     native.add_argument("--trees", type=Path, required=True, help="directory of approved source tree JSON files")
     native.add_argument("--font-dir", type=Path, action="append", required=True, help="open declared fonts")
@@ -199,16 +209,6 @@ def main(argv: list[str] | None = None) -> int:
     fixture.add_argument("--scanifier", type=Path, required=True, help="checkout of HeOCR/hocrsyngen")
     fixture.add_argument("--out", type=Path, required=True, help="new output directory")
     fixture.set_defaults(func=cmd_procurement)
-    generated = sub.add_parser("pdf-d-g", help="build a source-verified PDF-D G matrix of invented PDFs")
-    generated.add_argument("--seed", type=int, default=29202801)
-    generated.add_argument("--count", type=int, default=25)
-    generated.add_argument("--font", type=Path, required=True)
-    generated.add_argument("--out", type=Path, required=True)
-    generated.add_argument("--scratch", type=Path, required=True)
-    generated.add_argument("--route", action="append", choices=("word", "lo", "chrome", "quartz", "latex"))
-    from .pdf_d_faults import FAULTS
-    generated.add_argument("--fault", action="append", choices=FAULTS)
-    generated.set_defaults(func=cmd_pdf_d_g)
     a = ap.parse_args(argv)
     if a.cmd == "pdf-readback" and (a.tree is None) != (a.twin is None):
         r.error("--tree and --twin must be supplied together")
