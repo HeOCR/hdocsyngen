@@ -28,6 +28,12 @@ hdocsyngen verify-docx out/tender-7.tree.json resaved/tender-7.docx
 
 The [native producer pilot](docs/native_pilot.md) checks literal page text from Word, LibreOffice and Chrome.
 
+**Page fill:** generated pages should use about 85% or more of the printable height. Blank paper is wasted text once
+a page is printed and scanned. The `layouts` defaults aim at this. Face, size and plan vary, so the defaults alone do
+not reach it on every page: a renderer calls `hdocsyngen.page_fill.fit_page`, which changes the amount of text
+(`build(..., scale=s)`) until one rendered page reaches the target, and holds the page if none does. The other
+templates do not have this yet.
+
 **Text:**
 - The pool is a JSONL file, `{"id", "text", "licence", "source"}`, chosen and decontaminated by the caller.
 - Every document records the pool entries it used and their licences.
