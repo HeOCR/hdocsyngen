@@ -1,6 +1,7 @@
 from hdocsyngen.layer_faults import Char, Line
 from hdocsyngen.pdf_d import tree_for
 from hdocsyngen.pdf_d_faults import _broken_map, _reverse_numbers
+from hdocsyngen.pdf_d_writers import _chrome_export, producers
 from hdocsyngen.tree import PageBreak, Table
 
 
@@ -37,3 +38,17 @@ def test_numeric_direction_keeps_dots_and_digits_outside_the_token():
     line = Line([Char(char, i, 10, i + 1, 22) for i, char in enumerate("5 12.3")])
     assert _reverse_numbers([line], {"numbers": [{"box": [2, 10, 6, 22]}]}) == 1
     assert "".join(c.text for c in line.chars) == "5 32.1"
+
+
+def test_chrome_export_retries_timeout_on_the_same_source(monkeypatch):
+    attempts = []
+
+    def print_pdf(source, out, *, timeout):
+        attempts.append((source, out, timeout))
+        if len(attempts) == 1:
+            raise producers.ProducerError("timeout after 45s: Chrome")
+        return {"version": "Chrome"}
+
+    monkeypatch.setattr(producers, "chrome_convert", print_pdf)
+    assert _chrome_export("source.html", "lane") == {"version": "Chrome"}
+    assert attempts == [("source.html", "lane", 45), ("source.html", "lane", 45)]

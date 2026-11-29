@@ -41,10 +41,19 @@ def available_routes():
     return {route: None if present else reason for route, (present, reason) in checks.items()}
 
 
+def _chrome_export(source, lane):
+    try:
+        return producers.chrome_convert(source, lane, timeout=45)
+    except producers.ProducerError as error:
+        if not str(error).startswith("timeout after "):
+            raise
+    return producers.chrome_convert(source, lane, timeout=45)
+
+
 def adapter(route, tree, sources, lane, font, column_id):
     if route in {"word", "lo", "chrome"}:
         writer = {"word": producers.word_convert, "lo": producers.lo_convert,
-                  "chrome": producers.chrome_convert}[route]
+                  "chrome": _chrome_export}[route]
         suffix = "html" if route == "chrome" else "docx"
         opts = {} if route == "chrome" else {"outputs": ("pdf",)}
         build = producers.version_snapshot(route)
