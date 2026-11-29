@@ -32,6 +32,8 @@ def test_two_column_list_is_one_container_and_layout_css_follows_use(pool):
     page = html.write(doc).decode()
     items = [b for b in doc.body if isinstance(b, Paragraph) and b.style == "twocol"]
     assert len(items) % 2 == 0 and page.count('<div class="twocol-list">') == 1
+    marks = [int(re.match(r"\(?(\d+)[.)] ", text_of(item)).group(1)) for item in items]
+    assert marks == list(range(1, len(items) + 1))
     assert "column-count: 2" in page
     assert "column-count: 2" not in html.write(build("tender", "d", 2, pool)).decode()
 
