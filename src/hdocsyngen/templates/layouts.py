@@ -5,6 +5,10 @@ lines with captions under them, signature rows, inline blanks, check boxes, cent
 foot and a footnote. Running prose may be set in two columns, right first. The `dense` plan sets separate pieces of text close together
 (side blocks, uneven columns, boxed grids, barred groups, tight paragraphs); where unruled pieces sit side by side,
 their reading order is not marked on the page.
+A page should be well filled (about 85% of the printable height or more; blank paper is wasted text once a page is
+printed and scanned). The default word budgets aim at that; `build(..., scale=s)` makes a page of the same plan, face
+and size with more or less text, and `page_fill.fit_page` uses it to reach the target on the rendered page.
+
 The tree order is the reading order: a margin heading comes just before the section it heads,
 a two-column list is numbered down its columns and read column by column, and a form row is read cell by cell from the right.
 
@@ -13,6 +17,7 @@ Prose, headings and list items come from the caller's text pool. Form labels are
 """
 from __future__ import annotations
 
+import random
 import re
 
 from ..textpool import TextPool
@@ -32,7 +37,7 @@ CAPTION_ROWS = [["שם הנציג", "מועד המסירה", "אישור קבל�
                 ["שדרה", "קומה", "אזור", "ארץ"], ["איש קשר", "טלפון נייד", "שעות פעילות", "הערה"],
                 ["בודק הבקשה", "דרגה", "ראשי תיבות"], ["מקבל הטופס", "שעת הקבלה", "מספר אסמכתה"]]
 SIGNER_ROLES = ["מנהל היחידה", "עורך דין", "יושב ראש הוועדה", "חשב", "רשם", "מזכיר המועצה"]
-PART_LETTERS = "אבגדה"
+PART_LETTERS = "אבגדהוזחט"
 SUB_LETTERS = "אבגדהוזח"
 
 
@@ -83,13 +88,15 @@ def regulation(b: Builder, budget: int) -> list:
             body.append(b.para([Run(_phrase(b, 2, 4))], style="margin-head"))
         subs = b.rng.randint(1, 3)
         for k in range(subs):
+            if k > 1 and used >= budget:            # small steps, so that a page can be filled closely
+                break
             runs = [Run(f"({SUB_LETTERS[k]}) ")] if subs > 1 else []
             if k == 0:
                 runs = [Run(f"{section}. ", "num"), *runs]
             text = _prose(b, 12, 55)
             body.append(b.para(runs + text, align="justify", style=None if k == 0 else "indent-first"))
             used += sum(len(r.text.split()) for r in text) + 8
-        if b.rng.random() < 0.35:
+        if used < budget and b.rng.random() < 0.35:
             n = b.rng.randint(2, 4)
             for j in range(1, n + 1):
                 end = "." if j == n else ";"
@@ -105,7 +112,7 @@ def schedule(b: Builder, budget: int) -> list:
             b.para([Run("(תקנה "), Run(str(b.rng.randint(1, 90)), "num"), Run(")")], align="center")]
     cols = b.rng.choice([3, 3, 4])
     rows = [[_phrase(b, 1, 3) for _ in range(cols)]]
-    for i in range(1, max(4, min(14, budget // 22)) + 1):
+    for i in range(1, max(4, min(45, budget // 22)) + 1):
         label = [Run(f"{i}. ", "num"), Run(_phrase(b, 2, b.rng.choice([5, 5, 12])))]
         mid = [[Run(f"{b.rng.randint(1, 900)}.{b.rng.randint(0, 99):02d}", "num", kind="amount")]
                for _ in range(cols - 2)]
@@ -118,7 +125,7 @@ def schedule(b: Builder, budget: int) -> list:
 def columns(b: Builder, budget: int) -> list:
     body = [_centre(b, _phrase(b, 1, 3), "sub-head"),
             b.para([Run("(סעיף "), Run(str(b.rng.randint(1, 30)), "num"), Run(")")], align="center")]
-    n = max(8, min(30, budget // 5))
+    n = max(8, min(90, budget // 5))
     n += n % 2
     # numbers run down the right column and go on in the left, so the page itself shows the reading order
     mark = b.rng.choice(("{}. ", "({}) ", "({}) "))
@@ -235,10 +242,12 @@ def _blank_grid(b: Builder) -> Table:
 
 def form(b: Builder, budget: int) -> list:
     body, used, part = [], 0, 0
-    while used < budget and part < 5:
+    while used < budget and part < len(PART_LETTERS):
         body.append(b.para([Run(f"חלק {PART_LETTERS[part]}': " + _phrase(b, 1, 3))], style="part-head"))
         part += 1
-        for _ in range(b.rng.randint(1, 3)):
+        for k in range(b.rng.randint(1, 3)):
+            if k and used >= budget:
+                break
             pick = b.rng.choice(("fields", "captions", "grid", "checks", "prose"))
             if pick == "fields":
                 for label in b.rng.sample(FIELD_LABELS, b.rng.randint(2, 6)):
@@ -277,19 +286,23 @@ def approval(b: Builder, budget: int) -> list:
 
 
 SECTIONS = {"dense": dense, "prose": prose_columns, "regulation": regulation, "schedule": schedule, "columns": columns, "form": form, "approval": approval}
-# page plans: (section kinds, word budget per section)
-PLANS = [(("regulation",), (330,)), (("regulation",), (330,)), (("regulation", "schedule"), (110, 150)),
-         (("schedule",), (260,)), (("approval", "columns"), (60, 110)), (("regulation", "columns"), (120, 100)),
-         (("form",), (300,)), (("form",), (300,)), (("form", "approval"), (150, 60)),
-         (("prose",), (520,)), (("prose",), (520,)),
-         (("dense",), (300,)), (("dense",), (300,)), (("dense", "regulation"), (180, 90))]
+# page plans: (section kinds, word budget per section). Budgets are set so that one A4 page comes out well filled;
+# the approval block has a fixed length, so its partner section takes the rest of the page.
+PLANS = [(("regulation",), (575,)), (("regulation",), (575,)), (("regulation", "schedule"), (220, 290)),
+         (("schedule",), (660,)), (("approval", "columns"), (60, 240)), (("regulation", "columns"), (230, 180)),
+         (("form",), (300,)), (("form",), (300,)), (("form", "approval"), (210, 60)),
+         (("prose",), (615,)), (("prose",), (615,)),
+         (("dense",), (685,)), (("dense",), (685,)), (("dense", "regulation"), (375, 195))]
 
 
-def build(doc_id: str, seed: int, pool: TextPool) -> Document:
+def build(doc_id: str, seed: int, pool: TextPool, scale: float = 1.0) -> Document:
     b = Builder(doc_id, seed, pool)
     kinds, budgets = b.rng.choice(PLANS)
-    body = [block for kind, budget in zip(kinds, budgets) for block in SECTIONS[kind](b, budget)]
-    if b.rng.random() < 0.45:
+    # the look has its own stream, so that it does not change with the amount of text
+    look = random.Random(f"layouts-look:{seed}")
+    noted, face, size = look.random() < 0.45, look.choice(FONTS), look.choice([9.5, 10.0, 10.5, 11.0])
+    body = [block for kind, budget in zip(kinds, budgets) for block in SECTIONS[kind](b, round(budget * scale))]
+    if noted:
         marked = [p for p in body if isinstance(p, Paragraph) and p.style in (None, "indent-first")]  # not in columns
         if marked:
             b.footnote(b.rng.choice(marked))
@@ -300,8 +313,8 @@ def build(doc_id: str, seed: int, pool: TextPool) -> Document:
     footer = [start, end] if b.rng.random() < 0.75 else [end, start]
     if footer[0] is end:                      # mirrored pages: the number sits at the right
         end.style, start.style = "foot-start", "foot-end"
-    meta = b.meta(f"layouts:{'+'.join(kinds)}", "gazette", b.rng.choice(FONTS))
-    meta.font_size_pt = b.rng.choice([9.5, 10.0, 10.5, 11.0])
+    meta = b.meta(f"layouts:{'+'.join(kinds)}", "gazette", face)
+    meta.font_size_pt = size
     doc = Document(doc_id, meta, body, b.notes, Furniture(footer=footer))
     _straighten_quotes([p for _, p in iter_paragraphs(doc)])
     return doc

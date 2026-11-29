@@ -91,10 +91,11 @@ def _numeric(s: str) -> bool:
     return bool(s) and all(ch.isdigit() or ch in ".,%₪/- " for ch in s) and any(ch.isdigit() for ch in s)
 
 
-def build(template: str, doc_id: str, seed: int, pool: TextPool) -> Document:
+def build(template: str, doc_id: str, seed: int, pool: TextPool, **options) -> Document:
+    """`options` go to the template; only `layouts` takes one (`scale`, the amount of text)."""
     from . import forms, layouts, report, tables, tables_dense, tender
     return {"tender": tender.build, "report": report.build, "tables": tables.build,
-            "tables_dense": tables_dense.build, "forms": forms.build, "layouts": layouts.build}[template](doc_id, seed, pool)
+            "tables_dense": tables_dense.build, "forms": forms.build, "layouts": layouts.build}[template](doc_id, seed, pool, **options)
 
 
 TEMPLATES = ("tender", "report", "tables", "tables_dense", "forms", "layouts")
