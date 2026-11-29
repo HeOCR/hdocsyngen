@@ -43,3 +43,11 @@ def test_margin_head_precedes_the_section_it_heads(pool):
         for i, block in enumerate(doc.body):
             if isinstance(block, Paragraph) and block.style == "margin-head":
                 assert re.match(r"\d+\. ", text_of(doc.body[i + 1]))
+
+
+def test_prose_columns_share_one_container_and_keep_paragraphs_whole(pool):
+    doc = next(d for d in _docs(pool, 200) if d.meta.template == "layouts:prose")
+    page = html.write(doc).decode()
+    assert page.count('<div class="prose-cols">') == 1 and "break-inside: avoid" in page
+    styles = [b.style for b in doc.body if isinstance(b, Paragraph)]
+    assert styles[0] == "sub-head" and set(styles[1:]) <= {"col-prose", "col-prose-more", "col-head"}

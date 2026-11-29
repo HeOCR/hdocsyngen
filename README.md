@@ -13,7 +13,7 @@ and prove that the gold survived each program. The gold is exact because we wrot
 - generated values;
 - the `tender`, `report` and `tables` templates (`tables`: see [docs/tables_forms_design.md](docs/tables_forms_design.md));
 - the `layouts` template: one printed page with margin headings, unruled tables, two-column lists, dotted fill-in
-  lines with captions, signature rows, a split running foot and footnotes. Its layout hints are drawn by the HTML
+  lines with captions, two-column running prose, signature rows, a split running foot and footnotes. Its layout hints are drawn by the HTML
   writer only (Chrome), and the tree order is the reading order;
 - a byte-reproducible DOCX writer;
 - an independent DOCX reader;

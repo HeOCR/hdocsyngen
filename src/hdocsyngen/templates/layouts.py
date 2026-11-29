@@ -2,7 +2,8 @@
 
 Margin headings beside numbered sections, unruled tables with a ruled header line, two-column lists, dotted fill-in
 lines with captions under them, signature rows, inline blanks, check boxes, centred sub-headings, a split running
-foot and a footnote. The tree order is the reading order: a margin heading comes just before the section it heads,
+foot and a footnote. Running prose may be set in two columns, right first.
+The tree order is the reading order: a margin heading comes just before the section it heads,
 a two-column list is numbered down its columns and read column by column, and a form row is read cell by cell from the right.
 
 Layout hints are paragraph styles, which only the HTML writer draws (Chrome); the DOCX writer prints plain paragraphs.
@@ -18,7 +19,7 @@ from .. import values as V
 from . import Builder, table_from_rows
 
 _HEBREW_WORD = re.compile("[א-ת]{2}")
-KINDS = ("regulation", "schedule", "columns", "form", "approval")
+KINDS = ("prose", "regulation", "schedule", "columns", "form", "approval")
 FONTS = ["Frank Ruhl Libre", "Frank Ruehl CLM", "David Libre", "David CLM", "Hadasim CLM", "Noto Serif Hebrew",
          "Miriam Libre", "Noto Sans Hebrew", "Assistant"]
 FIELD_LABELS = ["שם מלא", "מספר זהות", "מספר דרכון", "כתובת למשלוח דואר", "מספר טלפון", "דואר אלקטרוני",
@@ -114,6 +115,25 @@ def columns(b: Builder, budget: int) -> list:
     return body + items
 
 
+def prose_columns(b: Builder, budget: int) -> list:
+    """Running prose set in two columns, right first: a spanning head, then numbered sections.
+
+    Each paragraph is short and is kept whole in one column, so its lines stay one block of one column.
+    """
+    body = [_centre(b, _phrase(b, 2, 4), "sub-head")]
+    section, used = b.rng.randint(1, 30), 0
+    while used < budget:
+        if b.rng.random() < 0.25:
+            body.append(b.para([Run(_phrase(b, 1, 3))], style="col-head"))
+        for k in range(b.rng.randint(1, 3)):
+            text = _prose(b, 10, 40)
+            lead = [Run(f"{section}. ", "num")] if k == 0 else []
+            body.append(b.para(lead + text, align="justify", style="col-prose" if k == 0 else "col-prose-more"))
+            used += sum(len(r.text.split()) for r in text)
+        section += 1
+    return body
+
+
 def _caption_table(b: Builder, captions: list[str]) -> Table:
     n = len(captions)
     lo, hi = {3: (24, 40), 4: (18, 26)}[n]
@@ -179,11 +199,12 @@ def approval(b: Builder, budget: int) -> list:
     return body
 
 
-SECTIONS = {"regulation": regulation, "schedule": schedule, "columns": columns, "form": form, "approval": approval}
+SECTIONS = {"prose": prose_columns, "regulation": regulation, "schedule": schedule, "columns": columns, "form": form, "approval": approval}
 # page plans: (section kinds, word budget per section)
 PLANS = [(("regulation",), (330,)), (("regulation",), (330,)), (("regulation", "schedule"), (110, 150)),
          (("schedule",), (260,)), (("approval", "columns"), (60, 110)), (("regulation", "columns"), (120, 100)),
-         (("form",), (300,)), (("form",), (300,)), (("form", "approval"), (150, 60))]
+         (("form",), (300,)), (("form",), (300,)), (("form", "approval"), (150, 60)),
+         (("prose",), (520,)), (("prose",), (520,))]
 
 
 def build(doc_id: str, seed: int, pool: TextPool) -> Document:
@@ -191,7 +212,7 @@ def build(doc_id: str, seed: int, pool: TextPool) -> Document:
     kinds, budgets = b.rng.choice(PLANS)
     body = [block for kind, budget in zip(kinds, budgets) for block in SECTIONS[kind](b, budget)]
     if b.rng.random() < 0.45:
-        marked = [p for p in body if isinstance(p, Paragraph) and p.style in (None, "indent-first")]
+        marked = [p for p in body if isinstance(p, Paragraph) and p.style in (None, "indent-first")]  # not in columns
         if marked:
             b.footnote(b.rng.choice(marked))
     title = _phrase(b, 2, 3)
