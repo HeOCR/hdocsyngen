@@ -95,7 +95,9 @@ def _rectangles(page, table, by_block):
         box = observed[0]
         headers = [f'{table["id"]}:{h["r"]}:{h["c"]}' for h in table["cells"] if h["header"] and
                    h["r"] < r and h["c"] < c + cell["colspan"] and c < h["c"] + h["colspan"]]
-        yield cell | {"id": f'{table["id"]}:{r}:{c}', "table_id": table["id"], "row": r, "col": c,
+        yield cell | {"id": f'{table["id"]}:{r}:{c}', "table_id": table["id"],
+                      "fragment_id": table["id"], "row": r, "fragment_row": r, "col": c,
+                      "repeat_header": False, "header_key": f'{table["id"]}:r{r}c{c}' if cell["header"] else None,
                       "header_links": [] if cell["header"] else headers,
                       "box": [box.x0, page.rect.height-box.y1, box.x1, page.rect.height-box.y0]}
 
@@ -158,9 +160,8 @@ def verify(tree, column_id, plain, twin, source_reference, font_family):
                           "footnote" if zone.startswith("n") else "body")
                 row = {"id": f"l{i:03d}", "order": i, "block_id": source["block_id"],
                        "text": source["text"], "box": source["bbox_pt_bottom_left"],
-                       "region": region, "source_span": source["source_span"]}
-                if source.get("cell_id") and zone != column_id:
-                    row["cell_id"] = source["cell_id"]
+                       "region": region, "source_span": source["source_span"],
+                       "cell_id": source["cell_id"] if region == "cell" else None}
                 page_lines.append(row)
                 by_block[row["block_id"]].append(row)
             if not page_lines:
@@ -169,17 +170,24 @@ def verify(tree, column_id, plain, twin, source_reference, font_family):
             for table in expected_tables:
                 if any(p in by_block for c in table["cells"] for p in c["paragraphs"]):
                     cells.extend(_rectangles(page, table, by_block))
-                    tables.append({k: table[k] for k in ("id", "rows", "cols")})
+                    tables.append({k: table[k] for k in ("id", "rows", "cols")} |
+                                  {"fragment_id": table["id"], "previous_page": None,
+                                   "next_page": None, "border": "single"})
+            numbers = _number_boxes(page_lines, position[index], blocks, kinds)
             pages.append({"page": index, "rotation": page.rotation, "media_box": [0, 0, page.rect.width, page.rect.height],
                           "crop_box": [0, 0, page.rect.width, page.rect.height], "tables": tables,
-                          "lines": page_lines, "cells": cells,
-                          "numbers": _number_boxes(page_lines, position[index], blocks, kinds)})
+                          "table": tables[0] if tables else None, "checkboxes": [],
+                          "lines": page_lines, "cells": cells, "numbers": numbers,
+                          "verified": {"glyphs": len(position[index]), "lines": len(page_lines),
+                                       "cells": len(cells), "numbers": len(numbers)}})
     if sum(len(page["tables"]) for page in pages) != len(expected_tables):
         raise ValueError("Ruled table absent from producer")
-    return {"schema": SCHEMA, "document_id": tree.doc_id, "seed": tree.meta.seed,
+    return {"schema": SCHEMA, "document_id": tree.doc_id, "seed": tree.meta.seed, "pdf": plain.name,
+            "provenance": {"recipe": SCENE, "licence": "CC0-1.0", **source_reference["lineage"]},
             "frame": {"name": "pdf_user_space", "unit": "pt", "origin": "MediaBox lower-left",
-                      "axes": "x right, y up", "box_order": "x_min,y_min,x_max,y_max"},
-            "source": source_reference, "pages": pages}
+                      "axes": "x right, y up", "box_order": "x_min,y_min,x_max,y_max",
+                      "rotation": "unrotated absolute PDF coordinates"},
+            "source": source_reference, "source_layout_only_tables": [column_id], "pages": pages}
 
 
 def document(seed, font, output, routes):
