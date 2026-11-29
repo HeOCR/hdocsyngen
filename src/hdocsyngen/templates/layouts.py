@@ -14,11 +14,12 @@ from __future__ import annotations
 import re
 
 from ..textpool import TextPool
-from ..tree import Document, Furniture, Paragraph, Run, Table
+from ..tree import Document, Furniture, Paragraph, Run, Table, iter_paragraphs
 from .. import values as V
 from . import Builder, table_from_rows
 
 _HEBREW_WORD = re.compile("[א-ת]{2}")
+_CURLY_DOUBLE = str.maketrans({c: '"' for c in "\u201c\u201d\u201e\u201f"})
 KINDS = ("prose", "regulation", "schedule", "columns", "form", "approval")
 FONTS = ["Frank Ruhl Libre", "Frank Ruehl CLM", "David Libre", "David CLM", "Hadasim CLM", "Noto Serif Hebrew",
          "Miriam Libre", "Noto Sans Hebrew", "Assistant"]
@@ -31,6 +32,14 @@ CAPTION_ROWS = [["שם הנציג", "מועד המסירה", "אישור קבל�
 SIGNER_ROLES = ["מנהל היחידה", "עורך דין", "יושב ראש הוועדה", "חשב", "רשם", "מזכיר המועצה"]
 PART_LETTERS = "אבגדה"
 SUB_LETTERS = "אבגדהוזח"
+
+
+def _straighten_quotes(paragraphs) -> None:
+    """Curly double quotes become the ASCII quote: several open faces share one glyph between the opening and closing
+    forms, so a PDF cannot say which was drawn and the exact line check holds the page."""
+    for p in paragraphs:
+        for run in p.runs:
+            run.text = run.text.translate(_CURLY_DOUBLE)
 
 
 def _phrase(b: Builder, lo: int, hi: int) -> str:
@@ -224,4 +233,6 @@ def build(doc_id: str, seed: int, pool: TextPool) -> Document:
         end.style, start.style = "foot-start", "foot-end"
     meta = b.meta(f"layouts:{'+'.join(kinds)}", "gazette", b.rng.choice(FONTS))
     meta.font_size_pt = b.rng.choice([9.5, 10.0, 10.5, 11.0])
-    return Document(doc_id, meta, body, b.notes, Furniture(footer=footer))
+    doc = Document(doc_id, meta, body, b.notes, Furniture(footer=footer))
+    _straighten_quotes([p for _, p in iter_paragraphs(doc)])
+    return doc
