@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from hashlib import sha256
 from importlib.metadata import version
@@ -41,6 +41,8 @@ NUMBER = re.compile(
 HEADERS = ("סעיף", "תיאור רכיב", "כמות", "מחיר", "שינוי", "מועד")
 COLUMN_KINDS = ("item_no", None, "quantity", "amount", "percent", "date")
 ITEMS = ("מדפי קרטון", "סרט אריזה", "כיסוי בד", "מסגרת עץ", "קופסת דוגמה", "רשת קלה", "מכל תרגול")
+LINE_LAYOUTS = ("dotted_leaders", "short_caption", "three_columns", "two_column_lists",
+                "margin_headings", "unruled_table", "loose_next_to_tight", "stamp_logo_signature")
 CHECKS = (("empty", "אישור קבלה"), ("ticked", "בדיקת דוגמה"), ("ambiguous", "סימון גבולי"))
 SCAN_SETTINGS = {
     "paper_tint": {"strength": [0.12, 0.32], "color": [230, 227, 214]},
@@ -59,9 +61,11 @@ class PagePlan:
     check_labels: list[Paragraph]
     columns: list[list[Paragraph]]
     notes: list[Paragraph]
+    layout: str | None = None
+    extra: list[tuple[Paragraph, int, int, int, int, str]] = field(default_factory=list)
 
 
-def page_plan(builder: Builder, page: int, index: int) -> PagePlan:
+def page_plan(builder: Builder, page: int, index: int, line_layouts: bool = False) -> PagePlan:
     rng = builder.rng
 
     def para(text: str, kind: str | None = None) -> Paragraph:
@@ -103,7 +107,32 @@ def page_plan(builder: Builder, page: int, index: int) -> PagePlan:
              para("הערה 2: המספרים בדף נוצרו לצורך תרגול.", "ref"),
              para(f"עמוד {page} מתוך {PAGES}", "ref")]
     rotation = ((90, 270, 180, 0)[index % 4] if page == 4 else 0)
-    return PagePlan(page, rotation, (index + page) % 3 == 0, heading, table, check_labels, columns, notes)
+    plan = PagePlan(page, rotation, (index + page) % 3 == 0, heading, table, check_labels, columns, notes)
+    if line_layouts:
+        plan.layout = LINE_LAYOUTS[(index * PAGES + page - 1) % len(LINE_LAYOUTS)]
+        if plan.layout == "dotted_leaders":
+            plan.extra = [(para("קוד מדף ................."), RIGHT, 454, 220, 10, "form_label"),
+                          (para("ערך לדוגמה 41", "quantity"), 280, 454, 170, 10, "form_value")]
+        elif plan.layout == "short_caption":
+            plan.extra = [(para("תרשים 3: פירוט רכיבים", "ref"), RIGHT, 386, 171, 7, "caption")]
+        elif plan.layout == "margin_headings":
+            plan.extra = [(para("הפניה"), 84, 465, 54, 8, "margin_note"),
+                          (para("בדיקה"), 561, 465, 52, 8, "margin_note")]
+        elif plan.layout == "three_columns":
+            plan.columns = [[para(title), para("יש לעיין ברשימה הקצרה."), para("כל שורה היא דוגמה."),
+                             para(f"סימון {i + 1} מופיע בדף.", "ref")]
+                            for i, title in enumerate(("הכנה", "בדיקה", "אישור"))]
+        elif plan.layout == "two_column_lists":
+            plan.columns = [[para(title), *(para(f"{i}. {label}", "item_no") for i, label in enumerate(items, 1))]
+                            for title, items in (("רשימת אריזה", ("סידור מדפים", "הכנת מסגרת", "בדיקת בד")),
+                                                 ("רשימת בדיקה", ("סימון קופסה", "מדידת רשת", "רישום כמות")))]
+        elif plan.layout == "unruled_table":
+            plan.double = False
+            plan.table.ruled = "none"
+        elif plan.layout == "stamp_logo_signature":
+            plan.extra = [(para("תרגול"), 531, 452, 75, 8, "stamp"),
+                          (para("סימון מאשר"), 275, 460, 150, 8, "form_label")]
+    return plan
 
 
 def visual(text: str) -> tuple[str, list[int]]:
@@ -189,8 +218,9 @@ def paint_page(canvas, page: PagePlan, font):
             canvas.setFillColorRGB(0.89, 0.92, 0.93)
             canvas.rect(box[0], box[1], width, ROW_HEIGHT, stroke=0, fill=1)
         canvas.setStrokeColorRGB(0.20, 0.25, 0.27)
-        rect(canvas, box)
-        outlines.append(box)
+        if page.table.ruled != "none":
+            rect(canvas, box)
+            outlines.append(box)
         if page.double:
             inset = [box[0] + 1.5, box[1] + 1.5, box[2] - 1.5, box[3] - 1.5]
             rect(canvas, inset, width=0.35)
@@ -226,20 +256,38 @@ def paint_page(canvas, page: PagePlan, font):
         checks.append({"id": f"checkbox-{i + 1}", "state": state, "label_line_id": paragraph.id,
                        "box": box, "printed_mark": points})
 
+    for extra in page.extra:
+        text(*extra)
+    if page.layout == "stamp_logo_signature":
+        canvas.setStrokeColorRGB(0.42, 0.27, 0.31)
+        canvas.setLineWidth(0.8)
+        canvas.circle(519, HEIGHT - 449, 18, fill=0)
+        canvas.bezier(159, HEIGHT-453, 164, HEIGHT-427, 181, HEIGHT-475, 208, HEIGHT-441)
+        path = canvas.beginPath()
+        path.moveTo(307, HEIGHT-435)
+        path.lineTo(320, HEIGHT-447)
+        path.lineTo(307, HEIGHT-459)
+        path.lineTo(294, HEIGHT-447)
+        path.close()
+        canvas.drawPath(path)
     for column, paragraphs in enumerate(page.columns):
-        right = RIGHT - column * 257
+        offset, width = (171, 154) if len(page.columns) == 3 else (257, 236)
+        spacing = (31 if column == 0 else 12) if page.layout == "loose_next_to_tight" else 23
+        right = RIGHT - column * offset
         for index, paragraph in enumerate(paragraphs):
-            text(paragraph, right, 492 + index * 23, 236, 14 if not index else 10.5,
+            text(paragraph, right, 492 + index * spacing, width, 14 if not index else 10.5,
                  f"column_{column + 1}")
     canvas.setLineWidth(0.55)
     canvas.line(365, HEIGHT - 671, RIGHT, HEIGHT - 671)
     for index, paragraph in enumerate(page.notes):
         text(paragraph, RIGHT, 697 + index * 21, 450, 9, "footnote" if index < 2 else "footer")
-    return {"page": page.number, "rotation": page.rotation, "table": {
+    return {"page": page.number, "rotation": page.rotation,
+            **({"layout_tags": [page.layout]} if page.layout else {}), "table": {
         "id": logical_id, "fragment_id": fragment_id,
         "previous_page": 1 if page.number == 2 else None,
         "next_page": 2 if page.number == 1 else None,
-        "rows": page.table.rows, "cols": page.table.cols, "border": "double" if page.double else "single"},
+        "rows": page.table.rows, "cols": page.table.cols,
+        "border": "double" if page.double else "unruled" if page.table.ruled == "none" else "single"},
         "cells": cells, "checkboxes": checks, "text_plan": lines, "outlines": outlines}
 
 
@@ -446,6 +494,7 @@ def office_tree(builder, plans, font):
         body.append(plan.table)
         for (state, _), paragraph in zip(CHECKS, plan.check_labels, strict=True):
             body.append(Paragraph(paragraph.id, [Run(symbols[state] + " "), *paragraph.runs]))
+        body.extend(line[0] for line in plan.extra)
         for column in plan.columns:
             body.extend(column)
         body.extend(plan.notes)
@@ -454,7 +503,7 @@ def office_tree(builder, plans, font):
     return Document(builder.doc_id, meta, body)
 
 
-def generate(seed: int, count: int, out: Path, font_path: Path, scanifier: Path):
+def generate(seed: int, count: int, out: Path, font_path: Path, scanifier: Path, *, line_layouts: bool = False):
     import cv2
     import fitz
     from fontTools.ttLib import TTFont
@@ -479,7 +528,8 @@ def generate(seed: int, count: int, out: Path, font_path: Path, scanifier: Path)
     out.mkdir(parents=True, exist_ok=False)
     office_path = Path(__file__).with_name("procurement_office.py")
     provenance = {
-        "recipe": RECIPE, "output_licence": "CC0-1.0", "source_text": "authored fictional filler",
+        "recipe": RECIPE, "line_layouts": line_layouts,
+        "output_licence": "CC0-1.0", "source_text": "authored fictional filler",
         "hdocsyngen_version": __version__,
         "code_sha256": {file.name: sha256(file.read_bytes()).hexdigest()
                         for file in (Path(__file__), office_path, Path(docx.__file__))},
@@ -499,7 +549,7 @@ def generate(seed: int, count: int, out: Path, font_path: Path, scanifier: Path)
         doc_seed = seed + index
         doc_id = f"proc-{doc_seed}"
         builder = Builder(doc_id, doc_seed, TextPool([], {}))
-        pages = [page_plan(builder, n, index) for n in range(1, PAGES+1)]
+        pages = [page_plan(builder, n, index, line_layouts) for n in range(1, PAGES+1)]
         office = office_tree(builder, pages, family)
         if errors := validate(office):
             raise ValueError(errors)

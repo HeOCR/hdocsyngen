@@ -129,3 +129,43 @@ checks that every token stays in the clean raster and covers ink at the
 projected position. DOCX and XLSX cell values are read back independently.
 The degraded image uses fixed-shape tint, noise and JPEG operators from the
 pinned scanifier; its geometry is shared with the clean raster.
+
+## Line truth for pipeline rehearsal
+
+Use the `procurement-lines` command to produce verified sidecars while keeping
+all original corpus bytes and hashes. The early slice and full run use the
+same page and line IDs.
+
+```sh
+hdocsyngen procurement-lines --corpus procurement-corpus \
+  --font "$scanifier/src/hocrsyngen/data/synthetic/fonts/Heebo-wght.ttf" \
+  --out first-20 --limit 20
+```
+
+Remove `--limit` for all 300 pages. Both the page sidecars and their manifest
+use `hdoc_procurement_lines.v1`. PDF, clean raster and degraded raster paths
+are relative to the source corpus root. The sidecar manifest pins that root's
+manifest, and every page entry pins its PDF, clean PNG and degraded PNG.
+`box` is in displayed clean PNG pixels, with a top-left origin and continuous
+edges. The scan is a separate view with the same parent page ID, seeded
+photometry and an identity box transform. PDF rotation is already applied
+in the clean PNG frame.
+
+Every line has its logical text, a stable ID, a box, a zone, and a 1-based
+`order` when there is a natural logical order. The right column precedes the
+left, and headings precede their column contents. Independent form labels,
+values, margin headings and stamps have `order: null`. Table zones identify
+the owning table fragment, logical row and column, and spans. Blank cells
+and vector-only marks have no text line.
+
+The exporter checks the exact font bytes and its coverage of Hebrew letters
+and Arabic digits. For every page it checks positioned native glyphs against
+the source line, the PNG hash, exact pixels from a fresh PDF render, and the
+ink in every exported box.
+
+Use `procurement --line-layouts` in a separate output directory for a tagged
+supplement. It rotates through dotted leaders, short captions, three columns,
+two-column lists, right and left margin headings, unruled tables, contrasting
+line spacing, and fictional stamp, logo and signature marks. Run the same
+line exporter against that corpus. Its media and sidecar manifests name
+their own IDs and provenance.
