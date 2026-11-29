@@ -4,6 +4,8 @@ Results apply to made-up documents. HeOCR’s born-digital route was developed u
 
 `pdf-d-g` builds the generated producer-and-fault matrix for PDF-D. Its Hebrew text, numbers and layouts are authored in code. The recipe creates a ruled RTL table with a merged cell, two columns of RTL prose, a footnote and Hebrew/Latin/numeric runs. The same source tree feeds each producer. Each producer chooses its own font rendering and emits its own PDF.
 
+The authored fixtures and truth are CC0-1.0. Embedded font programs retain the licence recorded in the manifest.
+
 ## Build
 
 Use a Mac with Word, LibreOffice, Chrome and the Swift command-line tools. Install the same open font into macOS for Word and LibreOffice, and pass that exact binary to the command. A regular Heebo TTF works and is licensed under OFL 1.1. Chrome loads the binary from the HTML. XeLaTeX or Tectonic can add the LaTeX lane. Tectonic runs offline and requires a warmed bundle for `article`, `fontspec`, `xcolor` and `geometry`.
