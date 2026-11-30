@@ -11,7 +11,7 @@ import re
 import subprocess
 import tempfile
 
-from . import imagepdf, producers
+from . import imagepdf, input_reservation, producers
 from .pdfcheck import read_text_layer
 from .pilot_readback import _counts, _owned_file, _sha, check_saved_sources
 
@@ -160,9 +160,12 @@ def run(root: Path, native_audit: Path, output: Path, tessdata: Path, limit: int
     if limit is not None and limit < 1:
         raise ValueError("Slot limit must be positive")
 
-    check_saved_sources(root, manifest["docs"], require_result_pin=manifest.get("producer_builds") is not None)
+    if input_reservation.required():
+        input_reservation.require_checked(native.get(input_reservation.FIELD))
+    _, reservation_check = check_saved_sources(root, manifest, require_result_pin=manifest.get("producer_builds") is not None)
     pins = _pins(tessdata)
     header = {"schema": "hdocsyngen_pilot_matrix.v1", "native_audit_sha256": _sha(native_audit),
+              input_reservation.FIELD: reservation_check,
               "pilot_manifest_sha256": native["pilot_manifest_sha256"], "tool_versions": pins,
               "native_reader_versions": native["reader_versions"],
               "routes": list(_ROUTES), "planned_producer_slots": len(native_rows),

@@ -4,7 +4,6 @@ Run a directory of screened `hdoc_tree.v1` files through Word for Mac, LibreOffi
 
 ```sh
 python -m pip install -e ".[pdf,fonts,readback]"
-export HDOCSYNGEN_RESTRICTED_EVAL=/path/to/local/heocr-restricted-eval
 hdocsyngen native-pilot --trees path/to/trees --font-dir path/to/open/fonts --out out/native
 ```
 
@@ -12,7 +11,7 @@ Install Poppler’s `pdftotext` on the run host and allow local AppleScript auto
 
 The caller supplies the screened trees and open font files. The audit checks the held-out font registry, each declared file hash and its PostScript face. The output directory contains producer PDFs, the literal page records and a manifest binding each PDF, page record and tree by SHA-256. A failed slot has a failure reason in the manifest and the command exits nonzero.
 
-Before rendering, the pilot checks the exact input tree hashes and every declared `meta.text_sources` entry against the pinned PDF-D reservation. Include `source_sha256` or `source_url` for any source text carried into a tree. Saved-pilot replays also check the bound writer and PDF hashes before writing derivatives.
+In [required mode](source_check.md), the pilot checks the exact tree hashes and every declared `meta.text_sources` entry before rendering. Include `source_sha256` or `source_url` for source text carried into a tree. Saved-pilot replays require a checked parent manifest and recheck the bound writer and PDF hashes before writing derivatives. Local replays without the check record `"reservation_check": "not run"`.
 
 ## Literal page check
 

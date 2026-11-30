@@ -27,10 +27,10 @@ def _owned_file(root: Path, name: str) -> Path:
     return path
 
 
-def check_saved_sources(root: Path, entries: list[dict], *, require_result_pin: bool = False) -> list:
+def check_saved_sources(root: Path, manifest: dict, *, require_result_pin: bool = False) -> tuple[list, str]:
     """Recheck saved pilot source provenance and file pins before derivative builds."""
     sources, identities = [], []
-    for entry in entries:
+    for entry in manifest["docs"]:
         doc_id = entry["doc_id"]
         result_path = _owned_file(root, entry["result"])
         result_bytes = result_path.read_bytes()
@@ -50,8 +50,9 @@ def check_saved_sources(root: Path, entries: list[dict], *, require_result_pin: 
                 if kind in route:
                     identities.append(route[kind]["outputs"])
         sources.append((doc_id, result_path, result, result_sha, tree, tree_sha))
-    input_reservation.check(identities)
-    return sources
+    if input_reservation.required():
+        input_reservation.require_checked(manifest.get(input_reservation.FIELD))
+    return sources, input_reservation.check(identities)
 
 
 def _pdf_from_receipt(root: Path, receipt: dict, expected_version: str, *,
@@ -118,7 +119,7 @@ def run(root: Path) -> dict:
     entries = manifest["docs"]
     if len({entry["doc_id"] for entry in entries}) != len(entries):
         raise ValueError("Duplicate document IDs in pilot manifest")
-    sources = check_saved_sources(root, entries, require_result_pin=builds is not None)
+    sources, reservation_check = check_saved_sources(root, manifest, require_result_pin=builds is not None)
 
     poppler = subprocess.run(["pdftotext", "-v"], check=True, capture_output=True, text=True, timeout=30)
     import pypdfium2 as pdfium
@@ -163,6 +164,7 @@ def run(root: Path) -> dict:
             rows.append(row)
     return {
         "schema": "hdocsyngen_pilot_readback.v1",
+        input_reservation.FIELD: reservation_check,
         "pilot_manifest_sha256": _sha(manifest_path),
         "producer_versions": versions,
         "reader_versions": {

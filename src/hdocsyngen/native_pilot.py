@@ -36,8 +36,8 @@ def run(tree_root: Path, font_dirs: list[Path], output: Path, layout_plan: Path 
     if not tree_paths:
         raise ValueError("No source tree JSON files found")
     sources = [(raw, loads(raw.decode("utf-8"))) for raw in (path.read_bytes() for path in tree_paths)]
-    input_reservation.check(identity for raw, doc in sources
-                            for identity in input_reservation.tree_identities(raw, doc.meta.text_sources))
+    reservation_check = input_reservation.check(identity for raw, doc in sources
+                                                for identity in input_reservation.tree_identities(raw, doc.meta.text_sources))
     plan = json.loads(layout_plan.read_bytes()) if layout_plan else None
     registry = Registry.scan(font_dirs)
     trees = []
@@ -123,6 +123,7 @@ def run(tree_root: Path, font_dirs: list[Path], output: Path, layout_plan: Path 
         raise producers.VersionChanged("Native producer version changed during the pilot")
     result = {
         "schema": "hdocsyngen.native_pilot.v1",
+        input_reservation.FIELD: reservation_check,
         "font_exclusions_sha256": _sha(EXCLUSION_PATH),
         "producer_versions": versions,
         "reader_versions": readers,

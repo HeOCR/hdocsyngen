@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from . import layout, pdfcheck
+from . import input_reservation, layout, pdfcheck
 from .literal_verify import _source_visual, _visual_rows, literal
 from .pilot_filter import PilotFilter
 from .pilot_readback import _owned_file, _pdf_from_receipt, _sha, check_saved_sources
@@ -323,7 +323,7 @@ def audit(root: Path, out: Path) -> dict:
     if guard.pins != manifest["protected_projections"]:
         raise ValueError("Pilot projection configuration has changed")
 
-    check_saved_sources(root, manifest["docs"], require_result_pin=True)
+    _, reservation_check = check_saved_sources(root, manifest, require_result_pin=True)
     out.mkdir(mode=0o700)
     rows = []
     for item in manifest["docs"]:
@@ -392,6 +392,7 @@ def audit(root: Path, out: Path) -> dict:
                        references=path.name, references_sha256=_sha(path), projection_hits=hits)
     held = {row["doc_id"] for row in rows if row["status"] != "pass"}
     return {"schema": "hdocsyngen.pilot_physical_lines.v1", "split": "train",
+            input_reservation.FIELD: reservation_check,
             "manifest_sha256": _sha(manifest_path), "projection_pins": guard.pins,
             "retained_doc_ids": [item["doc_id"] for item in manifest["docs"] if item["doc_id"] not in held],
             "held_doc_ids": [item["doc_id"] for item in manifest["docs"] if item["doc_id"] in held],

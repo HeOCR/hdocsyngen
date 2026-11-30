@@ -38,9 +38,8 @@ not reach it on every page: a renderer calls `hdocsyngen.page_fill.fit_page`, wh
 templates do not have this yet.
 
 **Text:**
-- The pool is JSONL with `id`, `text`, `licence`, and `source` on each row. Give each source its original file SHA-256 (`source_sha256`) or its HTTP(S) address (`source_url`). The loader checks both when supplied. A literal file hash or address in `source` also works. Every document records the provenance of the entries it uses.
-- Set `HDOCSYNGEN_RESTRICTED_EVAL` to a local HeOCR restricted-eval checkout before using external pools, source trees, or saved-pilot inputs. hdocsyngen verifies the recorded SHA-256 of the private matcher and reservation list, then invokes the matcher in isolated Python before building. Any nonzero exit stops the build. Neither private file ships with hdocsyngen.
-- Keep the original source identity when repacking text into a pool or tree. The matcher checks file hashes and addresses. The caller still runs the normal protected-text and lineage checks for copied text, derivatives, and other reservations.
-- The byte-pinned invented fixture `tests/data/invented_pool.jsonl` and builds that generate all content internally can run without the private checkout.
+- The pool is JSONL with `id`, `text`, `licence`, and `source` on each row. Supply the original file SHA-256 (`source_sha256`) or HTTP(S) address (`source_url`) for each entry used in a checked build. Both are checked when present. A literal file hash or address in `source` also works. Generated trees retain the provenance of the entries they use.
+- Local builds can run without the private matcher. They mark their output `"reservation_check": "not run"`. Official builds and publication must follow the [source-check workflow](docs/source_check.md).
+- Keep original source identities when repacking text into a pool or tree. The normal protected-text and lineage checks still apply to copied text, derivatives, and other reservations.
 
 **Licence:** the code is Apache-2.0. Generated output is CC0 only where all of its inputs are CC0.

@@ -33,6 +33,7 @@ class TextPool:
     used: dict[str, None] = field(default_factory=dict)   # insertion-ordered set
     identities: dict[str, dict[str, str]] = field(default_factory=dict)
     sha256: str | None = None
+    reservation_check: str = input_reservation.NOT_RUN
 
     @classmethod
     def load(cls, path: str | Path, require_licence: str | None = None,
@@ -44,11 +45,8 @@ class TextPool:
         entries = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
         if len({entry["id"] for entry in entries}) != len(entries):
             raise ValueError("Duplicate text-pool entry id")
-        if digest == input_reservation.INVENTED_POOL_SHA256:
-            identities = {entry["id"]: {"source_sha256": digest} for entry in entries}
-        else:
-            identities = {entry["id"]: input_reservation.source_identity(entry) for entry in entries}
-            input_reservation.check(identities.values())
+        identities = {entry["id"]: input_reservation.source_identity(entry) for entry in entries}
+        status = input_reservation.check(identities.values())
 
         sentences, licences = [], {}
         for e in entries:
@@ -61,7 +59,7 @@ class TextPool:
                     sentences.append(Sentence(e["id"], s, len(s.split())))
         if not sentences:
             raise ValueError(f"{path}: no Hebrew sentences" + (f" with licence {require_licence}" if require_licence else ""))
-        return cls(sentences, licences, identities=identities, sha256=digest)
+        return cls(sentences, licences, identities=identities, sha256=digest, reservation_check=status)
 
     def _mark(self, s: Sentence) -> str:
         self.used[s.entry] = None

@@ -24,7 +24,7 @@ def test_pin_is_required(reservation_checkout, name, index, missing):
         path.unlink()
     else:
         path.write_text("changed pin")
-    with pytest.raises(input_reservation.ReservationError, match=f"reservation {name}"):
+    with pytest.raises(input_reservation.ReservationError, match=f"Reservation {name}"):
         input_reservation.check([{"sha256": "a" * 64}])
 
 
@@ -32,9 +32,39 @@ def test_real_pool_requires_setting_and_identity(tmp_path, monkeypatch, reservat
     path = _pool(tmp_path / "pool.jsonl")
     with pytest.raises(input_reservation.ReservationError, match="Each source needs"):
         TextPool.load(path)
-    monkeypatch.delenv(input_reservation.SETTING)
-    with pytest.raises(input_reservation.ReservationError, match=input_reservation.SETTING):
+    monkeypatch.delenv(input_reservation.CONFIG_ENV)
+    with pytest.raises(input_reservation.ReservationError, match=input_reservation.CONFIG_ENV):
         TextPool.load(_pool(path, source_sha256="b" * 64))
+
+
+@pytest.mark.parametrize("flag", [input_reservation.ROOT_ENV, input_reservation.OFFICIAL_ENV,
+                                 input_reservation.RELEASE_ENV, input_reservation.CONFIG_ENV])
+def test_official_modes_fail_closed_without_settings(monkeypatch, flag):
+    monkeypatch.setenv(flag, "" if flag == input_reservation.ROOT_ENV else "missing")
+    with pytest.raises(input_reservation.ReservationError, match="settings"):
+        input_reservation.check([{"source_sha256": "b" * 64}])
+
+
+def test_absolute_settings_need_no_checkout_root(monkeypatch, reservation_checkout):
+    matcher, reservation, config = reservation_checkout
+    data = json.loads(config.read_bytes())
+    data["matcher"]["path"] = str(matcher)
+    data["list"]["path"] = str(reservation)
+    config.write_text(json.dumps(data))
+    monkeypatch.delenv(input_reservation.ROOT_ENV)
+    assert input_reservation.check([{"source_url": "https://example.com/invented.docx"}]) == "checked"
+
+
+def test_unchecked_build_marks_output_and_release_refuses_it(tmp_path):
+    path = _pool(tmp_path / "pool.jsonl")
+    out = tmp_path / "unchecked"
+    assert main(["build", "--template", "report", "--seed", "40", "--pool", str(path), "--out", str(out)]) == 0
+    manifest = out / "manifest.json"
+    assert json.loads(manifest.read_bytes())["reservation_check"] == "not run"
+    assert input_reservation.main(["verify", str(out)]) == 1
+    assert input_reservation.main(["verify", str(manifest)]) == 1
+    manifest.write_text("{}")
+    assert input_reservation.main(["verify", str(out)]) == 1
 
 
 @pytest.mark.parametrize("exit_code,source", [(1, "invented-reserved.docx"), (3, "checker-error.docx")])
@@ -54,6 +84,8 @@ def test_build_retains_provenance(reservation_checkout, tmp_path):
     assert main(["build", "--template", "report", "--seed", "40", "--pool", str(path), "--out", str(out)]) == 0
     tree = json.loads((out / "report-40.tree.json").read_bytes())
     assert tree["meta"]["text_sources"][0]["source_sha256"] == source_sha
+    assert json.loads((out / "manifest.json").read_bytes())["reservation_check"] == "checked"
+    assert input_reservation.main(["verify", str(out)]) == 0
 
 
 def test_pilot_pool_guard_precedes_outputs(reservation_checkout, tmp_path):
@@ -78,16 +110,23 @@ def test_native_pilot_checks_whole_batch_before_rendering(reservation_checkout, 
     assert not out.exists()
 
 
-def test_saved_pilot_checks_bound_pdf_hash(reservation_checkout, monkeypatch, tmp_path):
-    _, reservation = reservation_checkout
+def test_saved_pilot_checks_bound_pdf_hash(reservation_checkout, tmp_path):
+    _, reservation, config = reservation_checkout
     pdf_sha = "c" * 64
     reservation.write_text(pdf_sha, encoding="utf-8")
-    monkeypatch.setattr(input_reservation, "RESERVATION_SHA256", sha256(reservation.read_bytes()).hexdigest())
+    data = json.loads(config.read_bytes())
+    data["list"]["sha256"] = sha256(reservation.read_bytes()).hexdigest()
+    config.write_text(json.dumps(data))
     tree = Document("invented", Meta("report", "report", 1), [Paragraph("p1", [Run("פסקה מומצאת")])])
     raw = dumps(tree).encode("utf-8")
     (tmp_path / "invented.tree.json").write_bytes(raw)
     result = {"sources": {"tree.json": sha256(raw).hexdigest()},
               "producers": {"lo": {"plain": {"outputs": {"pdf": {"sha256": pdf_sha}}}}}}
     (tmp_path / "invented.result.json").write_text(json.dumps(result), encoding="utf-8")
+    manifest = {"docs": [{"doc_id": "invented", "result": "invented.result.json"}],
+                "reservation_check": "not run"}
+    with pytest.raises(input_reservation.ReservationError, match="has not passed"):
+        pilot_readback.check_saved_sources(tmp_path, manifest)
+    manifest["reservation_check"] = "checked"
     with pytest.raises(input_reservation.ReservationError, match="exit 1"):
-        pilot_readback.check_saved_sources(tmp_path, [{"doc_id": "invented", "result": "invented.result.json"}])
+        pilot_readback.check_saved_sources(tmp_path, manifest)

@@ -133,9 +133,13 @@ def run_doc(template: str, seed: int, pool: TextPool, reg: F.Registry, out: Path
         raw = source_bytes if source_bytes is not None else dumps(doc).encode("utf-8")
         if source_bytes is not None and loads(raw.decode("utf-8")) != doc:
             raise ValueError("Pinned source bytes and input tree differ")
-        input_reservation.check(input_reservation.tree_identities(raw, doc.meta.text_sources))
-    elif source_bytes is not None:
-        raise ValueError("Pinned source bytes require the input tree")
+        reservation_check = input_reservation.check(input_reservation.tree_identities(raw, doc.meta.text_sources))
+    else:
+        if source_bytes is not None:
+            raise ValueError("Pinned source bytes require the input tree")
+        reservation_check = pool.reservation_check
+        if input_reservation.required():
+            input_reservation.require_checked(reservation_check)
     if source_bytes is None:
         font_files = F.fit_font(doc, reg, random.Random(seed))
         tj = dumps(doc)
@@ -161,6 +165,7 @@ def run_doc(template: str, seed: int, pool: TextPool, reg: F.Registry, out: Path
     for name, b in files.items():
         (d / f"{doc_id}.{name}").write_bytes(b)
     rec = {"doc_id": doc_id, "template": template, "seed": seed, "font": doc.meta.font, "font_files": font_files,
+           input_reservation.FIELD: reservation_check,
            "sources": {n: _sha(b) for n, b in files.items()}, "docx_self_check": verify_docx(doc, files["docx"]),
            "producers": {}}
     plain_docx, twin_docx = d / f"{doc_id}.docx", d / f"{doc_id}.twin.docx"
@@ -252,6 +257,7 @@ def run(spec: dict, out: Path) -> dict:
     pins = {prod: P.version_snapshot(prod) for prod in producers}
     versions0 = {prod: pins[prod]["version"] if prod in pins else None for prod in ("word", "lo", "chrome")}
     manifest = {"schema": "hdocsyngen_pilot.v0", "hdocsyngen": __version__, "spec": spec,
+                input_reservation.FIELD: input_reservation.NOT_RUN,
                 "pool_sha256": pool.sha256, "versions": versions0, "producer_builds": pins,
                 "fonts": [{"family": f.family, "file": Path(f.path).name, "postscript": f.postscript,
                            "sha256": f.sha256, "licence": F.OPEN_FAMILIES[f.family]} for f in reg.files],
@@ -282,6 +288,7 @@ def run(spec: dict, out: Path) -> dict:
     manifest["versions_after"] = {prod: final_pins[prod]["version"] if prod in final_pins else None
                                   for prod in versions0}
     manifest["producer_builds_after"] = final_pins
+    manifest[input_reservation.FIELD] = pool.reservation_check
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
     return manifest
 

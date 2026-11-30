@@ -1,14 +1,22 @@
 from hashlib import sha256
+import json
 
 import pytest
 
 from hdocsyngen import input_reservation
 
 
+@pytest.fixture(autouse=True)
+def isolate_source_settings(monkeypatch):
+    for name in (input_reservation.CONFIG_ENV, input_reservation.ROOT_ENV,
+                 input_reservation.OFFICIAL_ENV, input_reservation.RELEASE_ENV):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def reservation_checkout(tmp_path, monkeypatch):
     root = tmp_path / "restricted-eval"
-    matcher = root / input_reservation.MATCHER
+    matcher = root / "fixture" / "matcher.py"
     matcher.parent.mkdir(parents=True)
     matcher.write_text(
         "import pathlib, sys\n"
@@ -21,10 +29,14 @@ def reservation_checkout(tmp_path, monkeypatch):
         "sys.exit(3 if 'checker-error' in data else int(reservation.strip() in data))\n",
         encoding="utf-8",
     )
-    reservation = root / input_reservation.RESERVATION
-    reservation.parent.mkdir()
+    reservation = root / "fixture" / "list.json"
     reservation.write_text("https://example.com/invented-reserved.docx\n", encoding="utf-8")
-    monkeypatch.setenv(input_reservation.SETTING, str(root))
-    monkeypatch.setattr(input_reservation, "MATCHER_SHA256", sha256(matcher.read_bytes()).hexdigest())
-    monkeypatch.setattr(input_reservation, "RESERVATION_SHA256", sha256(reservation.read_bytes()).hexdigest())
-    return matcher, reservation
+    monkeypatch.setenv(input_reservation.ROOT_ENV, str(root))
+    config = tmp_path / "settings.json"
+    config.write_text(json.dumps({
+        "schema": input_reservation.CONFIG_SCHEMA,
+        "matcher": {"path": str(matcher.relative_to(root)), "sha256": sha256(matcher.read_bytes()).hexdigest()},
+        "list": {"path": str(reservation.relative_to(root)), "sha256": sha256(reservation.read_bytes()).hexdigest()},
+    }))
+    monkeypatch.setenv(input_reservation.CONFIG_ENV, str(config))
+    return matcher, reservation, config
