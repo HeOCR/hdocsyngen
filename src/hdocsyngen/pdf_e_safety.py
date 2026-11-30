@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 from html.parser import HTMLParser
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import socket
 import subprocess
 from urllib.parse import unquote, urlsplit
+from unicodedata import normalize
 from xml.etree import ElementTree as XML
 from zipfile import BadZipFile, ZipFile
 
 from .producers import ProducerError
-
-
-class Rejected(ValueError):
-    """Stable reason code. Never contains document bytes or names."""
+from .pdf_e_package import OWNER_REL, Rejected, canonical_path, read_docx, read_odt, relationships
 
 
 class IsolationError(RuntimeError):
@@ -29,13 +27,6 @@ class FetchAttempt(ProducerError):
 XLINK = "{http://www.w3.org/1999/xlink}"
 ODT_TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 ODT_TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
-RELATIONSHIP_BASES = (
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/",
-    "http://purl.oclc.org/ooxml/officeDocument/relationships/",
-    "http://schemas.openxmlformats.org/package/2006/relationships/",
-    "http://schemas.microsoft.com/office/",
-)
-HYPERLINK_REL = {base + "hyperlink" for base in RELATIONSHIP_BASES[:2]}
 WORD_FIELDS = frozenset(
     "PAGE NUMPAGES SECTION SECTIONPAGES REF PAGEREF NOTEREF SEQ TOC FORMTEXT HYPERLINK".split())
 ODT_TEXT_ELEMENTS = frozenset("""
@@ -55,7 +46,18 @@ VBA_PART = re.compile(r"(^|/)(basic|scripts|embeddings|customui|object(?: ?\d+|r
 ADDRESS = re.compile(
     r"(?<![\w:/])(?:https?\s*:|ftps?\s*:|wss?\s*:|smb\s*:|file\s*:|www\.[a-z0-9]|"
     r"\\\\(?:[a-z0-9_.?\-]|\[)|//[a-z0-9_.\-]+(?:[/:]|\b)|[a-z]:[\\/])", re.I)
-FIELD = re.compile(r'^\s*([a-z][a-z0-9_]*)\b', re.I)
+LOCAL_PATH = re.compile(r"(?<![\w/])(?:~[/\\]|\.\.?[/\\]|/(?!/)[^\s])")
+ANCHOR = re.compile(r"#[\w.-]+\Z")
+REL_ATTRIBUTES = {f"{{{ns}}}{name}" for ns in OWNER_REL for name in ("embed", "link", "id")}
+REL_ATTRIBUTES.add("{urn:schemas-microsoft-com:office:office}relid")
+LOADING = frozenset(("src href srcset data poster url codebase archive background source target "
+                     "srcdoc action formaction althref lowsrc longdesc code file fileref").split())
+REFERENCE_ROLES = {
+    "blip": {"image"}, "imagedata": {"image"}, "image": {"image"}, "fill": {"image"},
+    "headerReference": {"header"}, "footerReference": {"footer"}, "hyperlink": {"hyperlink"},
+    "embedRegular": {"font"}, "embedBold": {"font"}, "embedItalic": {"font"}, "embedBoldItalic": {"font"},
+}
+FIELD = re.compile(r"^\s*([a-z][a-z0-9_]*)(?=\s|$)", re.I)
 SVG_TAGS = frozenset(("svg g defs title desc metadata rect circle ellipse line polyline polygon path "
                       "text tspan clipPath mask linearGradient radialGradient stop").split())
 
@@ -96,6 +98,25 @@ def _address_check(values):
         raise Rejected("stray_address")
 
 
+def _attribute_check(attrs, *, graph=None, tag=""):
+    direct = graph if graph is not None else {}
+    for name, value in attrs.items():
+        local = _local(name).casefold()
+        if name in REL_ATTRIBUTES:
+            role = direct.get(value)
+            if role not in REFERENCE_ROLES.get(tag, ()):
+                raise Rejected("invalid_loading_reference")
+        elif local in LOADING or name == "{http://www.w3.org/XML/1998/namespace}base":
+            if local not in {"href", "src"} or not ANCHOR.fullmatch(value):
+                raise Rejected("invalid_loading_reference")
+        elif LOCAL_PATH.search(unquote(value)):
+            raise Rejected("local_path")
+        elif local == "style" and _CSS_FETCH.search(value):
+            raise Rejected("invalid_loading_reference")
+        elif _has_address(value):
+            raise Rejected("stray_address")
+
+
 def _field(code):
     type_match = FIELD.match(code)
     if not type_match or type_match[1].upper() not in WORD_FIELDS:
@@ -107,53 +128,28 @@ def _field(code):
         if uri and _passive_url(uri[1] or uri[2]):
             args = args[uri.end():]
             passive = True
+        elif not re.fullmatch(r'\\l\s+(?:"[\w.-]+"|[\w.-]+)', args, re.I):
+            raise Rejected("field_not_allowed")
+    if LOCAL_PATH.search(unquote(args)):
+        raise Rejected("local_path")
     _address_check([args])
     return passive
 
 
-def _relationships(parts):
-    safe_links = {}
+def _docx(parts, roles):
+    graphs = relationships(roles, parts, _passive_url, _has_address)
     for name, root in parts.items():
-        if not name.endswith(".rels"):
+        if roles[name] == "relationships":
             continue
-        path = PurePosixPath(name)
-        owner = str(path.parent.parent / path.name.removesuffix(".rels"))
-        links = safe_links.setdefault(owner, {})
-        for elem in root:
-            if _local(elem.tag) != "Relationship":
-                raise Rejected("invalid_package")
-            attrs = {_local(k): v for k, v in elem.attrib.items()}
-            kind, target = attrs.get("Type", ""), attrs.get("Target", "")
-            mode = attrs.get("TargetMode", "Internal")
-            if mode not in {"Internal", "External"}:
-                raise Rejected("invalid_package")
-            external = mode == "External" or _has_address(target)
-            if external:
-                if kind in HYPERLINK_REL and mode == "External" and _passive_url(target):
-                    links[attrs.get("Id")] = target
-                else:
-                    label = {"attachedTemplate": "fetch_template", "image": "fetch_image"}.get(kind.rsplit("/", 1)[-1])
-                    raise Rejected(label or "fetch_link")
-            if kind.rsplit("/", 1)[-1].casefold() in {
-                    "control", "oleobject", "package", "afchunk", "subdocument", "vbaproject", "vbadata"}:
-                raise Rejected("active_content")
-            _address_check(value for key, value in attrs.items() if key not in {"Type", "Target"})
-            if not any(kind.startswith(base) and re.fullmatch(r"[\w/.-]+", kind[len(base):])
-                       for base in RELATIONSHIP_BASES):
-                _address_check([kind])
-    return safe_links
-
-
-def _docx(parts):
-    links = _relationships(parts)
-    for name, root in parts.items():
-        if name.endswith(".rels"):
-            continue
+        graph = graphs.get(name, {})
         fields = []
         paragraphs, hyperlinks = [], []
         for event, elem in _xml_events(root):
             tag = _local(elem.tag)
             attrs = {_local(k): v for k, v in elem.attrib.items()}
+            values = dict(elem.attrib)
+            if len(attrs) != len(values):
+                raise Rejected("ambiguous_attributes")
             if event == "end":
                 if hyperlinks and elem is hyperlinks[-1]:
                     hyperlinks.pop()
@@ -189,9 +185,10 @@ def _docx(parts):
                     raise Rejected("field_not_allowed")
                 fields[-1][0].append(elem.text or "")
             elif tag == "fldSimple":
-                if _field(attrs.pop("instr", "")):
+                if _field(attrs.get("instr", "")):
                     hyperlinks.append(elem)
-            elif tag == "hyperlink" and attrs.get("id") in links.get(name, {}):
+                values = {k: v for k, v in values.items() if _local(k) != "instr"}
+            elif tag == "hyperlink" and any(graph.get(values.get(key)) == "hyperlink" for key in REL_ATTRIBUTES):
                 hyperlinks.append(elem)
             elif tag == "t":
                 if not hyperlinks and not (fields and fields[-1][1] and fields[-1][2]):
@@ -202,8 +199,9 @@ def _docx(parts):
             else:
                 _address_check([elem.text])
             if tag == "compatSetting" and attrs.get("uri") == "http://schemas.microsoft.com/office/word":
-                attrs.pop("uri")
-            _address_check([*attrs.values(), elem.tail])
+                values = {k: v for k, v in values.items() if _local(k) != "uri"}
+            _attribute_check(values, graph=graph, tag=tag)
+            _address_check([elem.tail])
         if fields:
             raise Rejected("field_not_allowed")
 
@@ -219,7 +217,7 @@ def _xml_events(element):
             stack.extend(("start", child) for child in reversed(node))
 
 
-def _odt(parts, names):
+def _odt(parts, roles):
     for root in parts.values():
         paragraphs, hyperlinks = [], []
         for event, elem in _xml_events(root):
@@ -246,8 +244,9 @@ def _odt(parts, names):
                 hyperlinks.append(elem)
             elif link is not None and (not link.startswith("#") or tag != "a"):
                 clean = unquote(link).removeprefix("./")
-                if (clean not in names or not clean.startswith("Pictures/") or tag != "image"
-                        or ":" in clean or ".." in PurePosixPath(clean).parts):
+                allowed = ((tag == "image" and roles.get(clean) == "image")
+                           or (tag == "font-face-uri" and roles.get(clean) == "font"))
+                if not allowed or not canonical_path(clean):
                     raise Rejected("fetch_image" if tag == "image" else "fetch_link")
             if is_paragraph:
                 paragraphs.append([])
@@ -256,7 +255,8 @@ def _odt(parts, names):
                     paragraphs[-1].append(elem.text or "")
                 else:
                     _address_check([elem.text])
-            _address_check([*attrs.values(), elem.tail])
+            _attribute_check(attrs)
+            _address_check([elem.tail])
 
 
 def _binary(data):
@@ -279,36 +279,29 @@ def inspect_source(source: Path):
     try:
         with ZipFile(source) as archive:
             infos = archive.infolist()
-            names = {entry.filename for entry in infos}
-            if (len(names) != len(infos) or len(infos) > 10000
+            keys = {normalize("NFC", entry.filename).casefold().removesuffix("/") for entry in infos}
+            if (len(keys) != len(infos) or len(infos) > 10000
                     or sum(entry.file_size for entry in infos) > 512 * 1024**2
-                    or any(entry.flag_bits & 1 or entry.filename.startswith(("/", "\\"))
-                           or "\\" in entry.filename or ".." in PurePosixPath(entry.filename).parts for entry in infos)):
+                    or any(entry.flag_bits & 1 or entry.orig_filename != entry.filename
+                           or not canonical_path(entry.filename.removesuffix("/"))
+                           or (entry.is_dir() and entry.file_size)
+                           or (entry.external_attr >> 16) & 0o170000 == 0o120000 for entry in infos)):
                 raise Rejected("invalid_package")
-            if any(VBA_PART.search(name) for name in names):
+            if any(VBA_PART.search(entry.filename) for entry in infos):
                 raise Rejected("active_content")
-            parts, binary_entries = {}, []
-            for entry in infos:
-                _address_check([entry.filename])
-                if entry.filename.lower().endswith((".xml", ".rels", ".svg", ".vml", ".rdf")):
-                    part = _xml(archive.read(entry))
-                    if entry.filename.lower().endswith(".svg") or _local(part.tag) == "svg":
-                        _static_svg(part)
-                    parts[entry.filename] = part
-                else:
-                    binary_entries.append(entry)
-            if source.suffix == ".docx" and {"[Content_Types].xml", "word/document.xml"} <= names:
-                _docx(parts)
-            elif (source.suffix == ".odt" and {"mimetype", "content.xml", "META-INF/manifest.xml"} <= names
-                  and archive.read("mimetype") == b"application/vnd.oasis.opendocument.text"):
-                _odt(parts, names)
+            names = {entry.filename for entry in infos if not entry.is_dir()}
+            _address_check(names)
+            if source.suffix == ".docx":
+                roles, parts = read_docx(archive, names, _xml, _binary)
+                _docx(parts, roles)
+            elif source.suffix == ".odt":
+                roles, parts = read_odt(archive, names, _xml, _binary)
+                _odt(parts, roles)
             else:
                 raise Rejected("invalid_package")
-            for entry in binary_entries:
-                data = archive.read(entry)
-                if data.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", b"%PDF-")):
-                    raise Rejected("active_content")
-                _binary(data)
+            for part in parts.values():
+                if _local(part.tag) == "svg":
+                    _static_svg(part)
     except (BadZipFile, NotImplementedError, OSError, RuntimeError):
         raise Rejected("invalid_package") from None
 

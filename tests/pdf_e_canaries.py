@@ -10,7 +10,7 @@ from threading import Thread
 import sys
 
 from hdocsyngen import pdf_e, producers
-from hdocsyngen.pdf_e_runtime import CHROME_OFFLINE, denying_proxy, word_field_witness
+from hdocsyngen.pdf_e_runtime import CHROME_OFFLINE, denying_proxy, word_field_witness, word_outside_witness
 from hdocsyngen.pdf_e_safety import quiet_run
 
 from pdf_e_fixtures import canary_set
@@ -79,6 +79,8 @@ def run(root):
                 assert TOKEN not in "".join(page.get_text() for page in document)
             text_checks += 1
         assert text_checks == 6 and receipt["summary"]["kept"] == 2
+        outside = word_outside_witness(root/"word-outside-witness", published=False)
+        (root/"word-outside-witness"/"receipt.json").write_bytes(pdf_e.json_bytes(outside))
         field_witness = word_field_witness(root/"word-field-witness", published=False)
         (root/"word-field-witness"/"receipt.json").write_bytes(pdf_e.json_bytes(field_witness))
 
@@ -147,7 +149,8 @@ def run(root):
                                "word_remote_image": word_remote["image"], "word_remote_template": word_remote["template"]},
                   "extra_controls": {"libreoffice_odt": lo_odt_hit, "libreoffice_html": lo_html_hit,
                                      "word_local_image": local_hit},
-                  "word_cached_ref_preserved": field_witness["cached_ref_preserved"]}
+                  "word_fields": field_witness["internal"],
+                  "word_outside": {key: value for key, value in outside.items() if key != "receipt"}}
         (root/"canary-receipt.json").write_bytes(pdf_e.json_bytes(report))
         print(json.dumps(report, sort_keys=True))
         return not (chrome_denial and all(report["positive"].values()))

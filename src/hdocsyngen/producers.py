@@ -120,7 +120,6 @@ WORD_VERIFY_EXISTING_OPTIONS = '''
   if automation security is not msoAutomationSecurityForceDisable then error "macro security unavailable"
   if update links at open of settings is not false then error "link setting unavailable"
   if update links at print of settings is not false then error "print link setting unavailable"
-  if update fields at print of settings is not false then error "print field setting unavailable"
 '''
 
 

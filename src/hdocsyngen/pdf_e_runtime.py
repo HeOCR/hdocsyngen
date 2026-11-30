@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import producers
-from .pdf_e_safety import FetchAttempt, IsolationError, inspect_source, quiet_run
+from .pdf_e_safety import FetchAttempt, IsolationError, Rejected, inspect_source, quiet_run
 
 
 CHROME_OFFLINE = (
@@ -20,6 +20,7 @@ CHROME_OFFLINE = (
     "--disable-features=AutofillServerCommunication,MediaRouter,OptimizationHints,NetworkTimeServiceQuerying",
 )
 CHROME_SERVICE_HOSTS = frozenset({"accounts.google.com", "clients2.google.com", "www.google.com", "www.gstatic.com"})
+WORD_FIELDS_DISCLOSURE = "Word may recompute page numbers, cross-references and other fields made from the document itself."
 WORD_DISCLOSURE = (
     "Word's network access wasn't blocked; the documents were screened so they can't ask "
     "for outside content. Word's own connections to its maker weren't prevented."
@@ -188,33 +189,88 @@ def word_print(source, out, *, published):
 
 
 WORD_FIELD_CACHE_MARK = "INVENTED CACHED VALUE"
+WORD_FORM_MARK = "INVENTED FORM DISPLAY"
+WORD_HYPERLINK_MARK = "INVENTED HYPERLINK LABEL"
+WORD_OUTSIDE_MARK = "INVENTED EXTERNAL SOURCE CANARY"
 
 
-def word_field_witness(out, *, published):
-    """Exercise the known REF refresh case before opening any chosen source."""
+def _word_witness_input(path, payload):
     from io import BytesIO
     from zipfile import ZIP_DEFLATED, ZipFile
-
-    import fitz
 
     from .tree import Document, Meta, Paragraph, Run
     from .writers import docx
 
-    out.mkdir(mode=0o700)
-    tree = Document(doc_id="word-e-field-witness", meta=Meta(template="pdf-d-e", look="plain", seed=7, font="Heebo"),
-                    body=[Paragraph("p1", [Run("Invented field witness")])])
-    payload = f'''<w:p><w:bookmarkStart w:id="1" w:name="Invented"/><w:r><w:t>INVENTED REFERENCE VALUE</w:t></w:r>
-        <w:bookmarkEnd w:id="1"/></w:p><w:p><w:fldSimple w:instr="REF Invented">
-        <w:r><w:t>{WORD_FIELD_CACHE_MARK}</w:t></w:r></w:fldSimple></w:p>'''.encode()
-    source = out / "word-field-witness.docx"
-    with ZipFile(BytesIO(docx.write(tree))) as original, ZipFile(source, "w", compression=ZIP_DEFLATED) as package:
+    tree = Document(doc_id="word-e-witness", meta=Meta(template="pdf-d-e", look="plain", seed=7, font="Heebo"),
+                    body=[Paragraph("p1", [Run("Invented Word witness")])])
+    with ZipFile(BytesIO(docx.write(tree))) as original, ZipFile(path, "w", compression=ZIP_DEFLATED) as package:
         for name in original.namelist():
             data = original.read(name)
             if name == "word/document.xml":
-                data = data.replace(b"<w:sectPr>", payload + b"<w:sectPr>", 1)
+                data = data.replace(b"<w:sectPr>", payload.encode() + b"<w:sectPr>", 1)
             package.writestr(name, data)
+
+
+def _word_witness_pdf(source, out, published):
+    import fitz
+
     inspect_source(source)
     receipt = word_print(source, out, published=published)
     with fitz.open(out / receipt["outputs"]["pdf"]["path"]) as pdf:
-        preserved = WORD_FIELD_CACHE_MARK in " ".join(" ".join(p.get_text().split()) for p in pdf)
-    return {"cached_ref_preserved": preserved, "receipt": receipt}
+        text = " ".join(" ".join(p.get_text().split()) for p in pdf)
+    return text, receipt
+
+
+def word_field_witness(out, *, published):
+    """Record internal recalculation and the two field results used by T."""
+    out.mkdir(mode=0o700)
+    source = out / "word-field-witness.docx"
+    _word_witness_input(source, rf'''<w:p><w:bookmarkStart w:id="1" w:name="Invented"/><w:r><w:t>INVENTED REFERENCE VALUE</w:t></w:r>
+        <w:bookmarkEnd w:id="1"/></w:p><w:p><w:fldSimple w:instr="REF Invented">
+        <w:r><w:t>{WORD_FIELD_CACHE_MARK}</w:t></w:r></w:fldSimple></w:p>
+        <w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="InventedForm"/><w:enabled/>
+        <w:textInput><w:default w:val="INVENTED FORM DEFAULT"/></w:textInput></w:ffData></w:fldChar></w:r>
+        <w:r><w:instrText xml:space="preserve"> FORMTEXT </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{WORD_FORM_MARK}</w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+        <w:p><w:fldSimple w:instr="HYPERLINK \l &quot;Invented&quot;">
+        <w:r><w:t>{WORD_HYPERLINK_MARK}</w:t></w:r></w:fldSimple></w:p>''')
+    text, receipt = _word_witness_pdf(source, out, published)
+    return {"internal": {"cached_ref_preserved": WORD_FIELD_CACHE_MARK in text,
+                         "reference_value_count": text.count("INVENTED REFERENCE VALUE"),
+                         "formtext_preserved": WORD_FORM_MARK in text,
+                         "hyperlink_preserved": WORD_HYPERLINK_MARK in text},
+            "receipt": receipt}
+
+
+def word_outside_witness(out, *, published):
+    """Fail if an outside-source probe slips through the screen or gets read."""
+    from xml.sax.saxutils import escape
+
+    out.mkdir(mode=0o700)
+    canary = out / "outside.txt"
+    canary.write_text(WORD_OUTSIDE_MARK, encoding="utf-8")
+    with denying_proxy() as listener:
+        _, port = listener.server_address
+        url = f"http://127.0.0.1:{port}/invented-outside"
+        for name, target in (("local", canary.as_uri()), ("loopback", url)):
+            source = out / f"blocked-{name}.docx"
+            _word_witness_input(source, f'''<w:p><w:fldSimple w:instr="INCLUDETEXT &quot;{escape(target)}&quot;">
+                <w:r><w:t>Invented cached include</w:t></w:r></w:fldSimple></w:p>''')
+            try:
+                inspect_source(source)
+            except Rejected as rejection:
+                if str(rejection) != "field_not_allowed":
+                    raise IsolationError("Unexpected outside-source witness rejection") from None
+            else:
+                raise IsolationError("The screen admitted an invented outside-source witness")
+        allowed = out / "passive-hyperlink.docx"
+        _word_witness_input(allowed, f'''<w:p><w:fldSimple w:instr="HYPERLINK &quot;{url}&quot;">
+              <w:r><w:t>{WORD_HYPERLINK_MARK}</w:t></w:r></w:fldSimple></w:p>''')
+        text, receipt = _word_witness_pdf(allowed, out, published)
+        if listener.attempts or WORD_OUTSIDE_MARK in text:
+            raise IsolationError("Word read an invented outside-source witness")
+        if WORD_HYPERLINK_MARK not in text:
+            raise IsolationError("Word rewrote the invented HYPERLINK result")
+    return {"blocked_includes": 2, "listener_requests": listener.attempts, "outside_marker_present": False,
+            "receipt": receipt}

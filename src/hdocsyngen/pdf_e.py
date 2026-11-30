@@ -14,7 +14,8 @@ import sys
 
 from . import producers
 from .pdf_e_runtime import (
-    CHROME_OFFLINE, WORD_DISCLOSURE, chrome_print, require_disconnected_word_host, word_field_witness, word_print,
+    CHROME_OFFLINE, WORD_DISCLOSURE, WORD_FIELDS_DISCLOSURE, chrome_print, require_disconnected_word_host,
+    word_field_witness, word_outside_witness, word_print,
 )
 from .pdf_e_safety import (
     FetchAttempt, IsolationError, LO_SEATBELT, LibreOfficeSandbox, Rejected, inspect_html, inspect_source, quiet_run,
@@ -31,7 +32,7 @@ CHAINS = {
     "libreoffice": "LibreOffice Writer native PDF export",
     "browser": "LibreOffice Writer HTML export, then Chrome print",
 }
-PIN_FILES = ("pdf_e.py", "pdf_e_safety.py", "pdf_e_runtime.py", "producers.py", "cli.py")
+PIN_FILES = ("pdf_e.py", "pdf_e_safety.py", "pdf_e_package.py", "pdf_e_runtime.py", "producers.py", "cli.py")
 OPTIONS = {
     "word": {"read_only": True, "format": "save as PDF (Quartz)", "fields": "screened allowlist",
              "settings_readback": producers.WORD_VERIFY_EXISTING_OPTIONS, "published_network": "disconnected host"},
@@ -131,7 +132,13 @@ def _members(listing, source_root):
 
 
 def screen_recipe():
-    return {name: digest(Path(__file__).with_name(name)) for name in ("pdf_e.py", "pdf_e_safety.py")}
+    return {name: digest(Path(__file__).with_name(name)) for name in ("pdf_e.py", "pdf_e_safety.py", "pdf_e_package.py")}
+
+
+def _acceptance(record, recipe):
+    if (not isinstance(record, dict) or not isinstance(record.get("record"), str)
+            or not record["record"].strip() or record.get("recipe_sha256") != recipe):
+        raise ValueError("published source handling requires eval acceptance of this exact screen")
 
 
 def screen(pool_path, pool_sha, source_root, out):
@@ -139,6 +146,9 @@ def screen(pool_path, pool_sha, source_root, out):
     pool = _pin_bytes(pool_path, pool_sha)
     if pool.get("schema") != POOL_SCHEMA or pool.get("scope") not in {"synthetic", "published"}:
         raise ValueError("invalid pool")
+    accepted = pool.get("screen_acceptance")
+    if pool["scope"] == "published":
+        _acceptance(accepted, recipe)
     kept, dropped, reasons = [], [], Counter()
     root = source_root.resolve()
     for ident, source, source_sha in _members(pool, root):
@@ -155,7 +165,7 @@ def screen(pool_path, pool_sha, source_root, out):
     if screen_recipe() != recipe:
         raise ValueError("screening code changed")
     _private_json(out, {"schema": SCREEN_SCHEMA, "pool_sha256": pool_sha, "scope": pool["scope"],
-                        "recipe_sha256": recipe, "kept": kept, "dropped": dropped})
+                        "recipe_sha256": recipe, "screen_acceptance": accepted, "kept": kept, "dropped": dropped})
     print(json.dumps({"screen_sha256": digest(out), "eligible": len(kept), "drops_by_reason": reasons}, sort_keys=True))
 
 
@@ -168,6 +178,7 @@ def inputs(listing, source_root, scope, screened, screen_sha, requested):
             or screened.get("recipe_sha256") != screen_recipe() or listing.get("screen_sha256") != screen_sha):
         raise ValueError("selection must bind the preselection screen")
     if scope == "published":
+        _acceptance(screened.get("screen_acceptance"), screen_recipe())
         if not all(listing.get(k) for k in ("lead_go", "eval_acceptance")):
             raise ValueError("published run requires lead GO and eval acceptance")
         if "word" in requested and not listing.get("word_go"):
@@ -274,10 +285,12 @@ def run(list_path, list_sha, pin_path, pin_sha, source_root, adapter, out, scree
         raise ValueError("empty source list")
     out.mkdir(mode=0o700)
     if scope == "published" and "word" in requested:
+        outside = word_outside_witness(out / "word-outside-witness", published=True)
+        _private_json(out / "word-outside-witness" / "receipt.json", outside)
         witness = word_field_witness(out / "word-field-witness", published=True)
         _private_json(out / "word-field-witness" / "receipt.json", witness)
-        if not witness["cached_ref_preserved"]:
-            raise IsolationError("Word refreshes the invented cached REF field")
+        if not all(witness["internal"][key] for key in ("formtext_preserved", "hyperlink_preserved")):
+            raise IsolationError("Word rewrote an invented FORMTEXT or HYPERLINK result")
     sandbox = LibreOfficeSandbox(out / "libreoffice.sb") if set(requested) & {"libreoffice", "browser"} else None
     records, reasons, methods = [], Counter(), Counter()
     complete = set(requested) == set(CHAINS)
@@ -339,5 +352,6 @@ def run(list_path, list_sha, pin_path, pin_sha, source_root, adapter, out, scree
                "coverage_method": dict(methods), "admission_complete": complete}
     _private_json(out / "manifest.json", {"summary": summary, "documents": records,
                   "chains": {c: CHAINS[c] for c in requested}, "word_disclosure": WORD_DISCLOSURE,
+                  "word_fields_disclosure": WORD_FIELDS_DISCLOSURE,
                   "chain_pin_sha256": pin_sha, "input_list_sha256": list_sha, "screen_sha256": screen_sha})
     print(json.dumps(summary, sort_keys=True))

@@ -31,7 +31,7 @@ def test_canaries_drop_before_seeded_selection(tmp_path, capsys):
     expected = {
         "template.docx": "fetch_template", "image.docx": "fetch_image", "field.docx": "field_not_allowed",
         "macro.docx": "active_content", "nested.docx": "field_not_allowed", "local-file.docx": "field_not_allowed",
-        "altchunk.docx": "active_content", "embed.docx": "active_content", "activex.docx": "active_content",
+        "altchunk.docx": "unclassified_part", "embed.docx": "active_content", "activex.docx": "active_content",
         "stray-web.docx": "stray_address", "stray-file.docx": "stray_address", "stray-unc.docx": "stray_address",
         "odt-image.odt": "fetch_image", "odt-linked-section.odt": "active_content",
         "odt-script.odt": "active_content", "odt-field.odt": "field_not_allowed",
@@ -68,7 +68,10 @@ def test_ordinary_hyperlink_and_embedded_stray_address(tmp_path):
 def test_svg_with_an_active_event_is_excluded(tmp_path):
     source = tmp_path / "source.docx"
     office(source)
-    _replace_part(source, "word/media/fixture.svg", lambda _: b'<svg onload="fixture()"><rect/></svg>')
+    _replace_part(source, "[Content_Types].xml", lambda xml: xml.replace(
+        b"</Types>", b'<Default Extension="svg" ContentType="image/svg+xml"/></Types>'))
+    _replace_part(source, "word/media/fixture.svg", lambda _:
+                  b'<svg xmlns="http://www.w3.org/2000/svg" onload="fixture()"><rect/></svg>')
     with pytest.raises(pdf_e_safety.Rejected, match="active_content"):
         pdf_e_safety.inspect_source(source)
 
@@ -119,7 +122,7 @@ def _selection(tmp_path):
 def test_word_go_precedes_reading_members_and_other_chains_can_proceed(tmp_path, monkeypatch):
     sources, screened, ledger, selection = _selection(tmp_path)
     selection.update(scope="published", lead_go="lead", eval_acceptance="eval")
-    ledger["scope"] = "published"
+    ledger.update(scope="published", screen_acceptance={"record": "invented-eval", "recipe_sha256": ledger["recipe_sha256"]})
     monkeypatch.setattr(pdf_e, "_members", lambda *_: pytest.fail("opened a source"))
     with pytest.raises(pdf_e_safety.IsolationError, match="explicit Word GO"):
         list(pdf_e.inputs(selection, sources, "published", ledger, pdf_e.digest(screened), ["word"]))
@@ -169,9 +172,10 @@ def test_batch_drops_on_one_failed_chain(tmp_path, monkeypatch, blocked_fetch):
     assert summary["drops_by_reason"] == {f"libreoffice/{reason}": 1}
 
 
-def test_failed_word_witness_blocks_chosen_export(tmp_path, monkeypatch):
+@pytest.mark.parametrize("blocked", ("outside", "form", None))
+def test_published_word_checks_external_witness_and_cited_results(tmp_path, monkeypatch, blocked):
     sources, screened, ledger, selection = _selection(tmp_path)
-    ledger["scope"] = "published"
+    ledger.update(scope="published", screen_acceptance={"record": "invented-eval", "recipe_sha256": ledger["recipe_sha256"]})
     screened.write_text(json.dumps(ledger))
     selection.update(scope="published", lead_go="lead", eval_acceptance="eval", word_go="owner",
                      screen_sha256=pdf_e.digest(screened))
@@ -181,14 +185,53 @@ def test_failed_word_witness_blocks_chosen_export(tmp_path, monkeypatch):
     listing.write_text(json.dumps(selection))
     monkeypatch.setattr(pdf_e, "snapshot", lambda *_: spec)
     monkeypatch.setattr(pdf_e, "require_disconnected_word_host", lambda: None)
-    monkeypatch.setattr(pdf_e, "_export", lambda *_a, **_k: pytest.fail("a chosen file reached Word"))
+    calls = []
+
+    def exporter(*args, **kwargs):
+        calls.append(True)
+        raise producers.ProducerError("synthetic failure")
 
     def witness(folder, *, published):
         assert published
         folder.mkdir()
-        return {"cached_ref_preserved": False}
+        return {"internal": {"cached_ref_preserved": False,
+                             "formtext_preserved": blocked != "form", "hyperlink_preserved": True}}
 
+    def outside(folder, *, published):
+        assert published
+        folder.mkdir()
+        if blocked == "outside":
+            raise pdf_e_safety.IsolationError("read an invented outside-source witness")
+        return {}
+
+    monkeypatch.setattr(pdf_e, "_export", exporter)
+    monkeypatch.setattr(pdf_e, "word_outside_witness", outside)
     monkeypatch.setattr(pdf_e, "word_field_witness", witness)
-    with pytest.raises(pdf_e_safety.IsolationError, match="refreshes"):
-        pdf_e.run(listing, pdf_e.digest(listing), pin, pdf_e.digest(pin), sources, tmp_path/"adapter",
-                  tmp_path/"output", screened, pdf_e.digest(screened), ["word"])
+    args = (listing, pdf_e.digest(listing), pin, pdf_e.digest(pin), sources, tmp_path/"adapter",
+            tmp_path/"output", screened, pdf_e.digest(screened), ["word"])
+    if blocked:
+        with pytest.raises(pdf_e_safety.IsolationError):
+            pdf_e.run(*args)
+        assert calls == []
+    else:
+        pdf_e.run(*args)
+        assert calls == [True]
+
+
+def test_published_screen_requires_exact_eval_acceptance_before_members(tmp_path, monkeypatch):
+    spec = tmp_path/"pool.json"
+    spec.write_text(json.dumps({"schema": pdf_e.POOL_SCHEMA, "scope": "published", "documents": []}))
+    monkeypatch.setattr(pdf_e, "_members", lambda *_: pytest.fail("screen reached published members"))
+    with pytest.raises(ValueError, match="acceptance of this exact screen"):
+        pdf_e.screen(spec, pdf_e.digest(spec), tmp_path, tmp_path/"screen.json")
+
+
+def test_word_disconnect_needs_more_than_an_inactive_wifi_link(monkeypatch):
+    loopback = "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST>\n\tinet 127.0.0.1\n"
+    baseline = loopback + "en0: flags=8802<BROADCAST,SIMPLEX,MULTICAST>\n\tstatus: inactive\n"
+    tool = SimpleNamespace(stdout=baseline)
+    monkeypatch.setattr(pdf_e_runtime, "quiet_run", lambda *_: tool)
+    pdf_e_runtime.require_disconnected_word_host()
+    tool.stdout += "utun0: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST>\n"
+    with pytest.raises(pdf_e_safety.IsolationError, match="disconnected Mac"):
+        pdf_e_runtime.require_disconnected_word_host()
