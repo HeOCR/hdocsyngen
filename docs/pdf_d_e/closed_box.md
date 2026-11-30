@@ -12,6 +12,8 @@ The PID cap is 256 Linux tasks, including threads. The rehearsal's Chromium buil
 
 LibreOffice uses a fresh profile with macros, links, and fields disabled. The required chains are LibreOffice native PDF and LibreOffice HTML printed by headless Chromium on Linux. Chromium runs without its own sandbox inside this box. The optional Pandoc → Tectonic chain uses the image's verified cache in temporary storage, with Pandoc's sandbox and Tectonic's untrusted, cache-only mode. Output and software versions are bound to the pinned local image ID. Browser and optional chain PDFs can look different from what the publisher sees.
 
+Writer also imports DOCX fields as generic fields to preserve the stored result during import. Its regular HTML export can emit a generic field's instruction and internal delimiters alongside that result. Before Chromium prints, the worker keeps the stored value of a flat, delimited field and drops its instruction and delimiters from the intermediate HTML. If delimiters remain, for example in a nested or split field, the browser export fails. The source DOCX stays byte-identical. The invented field-open control disables generic import so the same input still shows a recomputation when that one guard is opened. [LibreOffice import configuration](https://github.com/LibreOffice/core/blob/libreoffice-7.4.7.2/officecfg/registry/schema/org/openoffice/Office/Common.xcs)
+
 Word is not among our export chains. Both required chains use LibreOffice to read the source file.
 
 ## Repeat exports

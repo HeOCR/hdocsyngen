@@ -34,6 +34,9 @@ CONTROL_PORT = 8765
 IFF_UP = 0x1
 PDF_FILTER = 'pdf:writer_pdf_Export:{"EmbedStandardFonts":{"type":"boolean","value":"true"}}'
 HTML_FILTER = "html:HTML (StarWriter)"
+# Writer's HTML exporter serializes a generic field as start, code, separator, cached result, end.
+GENERIC_FIELD = re.compile(rb"\x07[^\x03\x07\x08<>]*\x03([^\x03\x07\x08<>]*)\x08")
+FIELD_MARKERS = re.compile(rb"[\x03\x07\x08]")
 LO_PROFILE = b'''<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry">
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting">
@@ -44,6 +47,9 @@ LO_PROFILE = b'''<?xml version="1.0" encoding="UTF-8"?>
 <prop oor:name="Link" oor:op="fuse"><value>2</value></prop>
 <prop oor:name="Field" oor:op="fuse"><value>false</value></prop>
 <prop oor:name="Chart" oor:op="fuse"><value>false</value></prop>
+</item>
+<item oor:path="/org.openoffice.Office.Common/Filter/Microsoft/Import">
+<prop oor:name="ForceImportWWFieldsAsGenericFields" oor:op="fuse"><value>true</value></prop>
 </item>
 </oor:items>
 '''
@@ -69,6 +75,8 @@ def libreoffice(source: Path, folder: Path, kind: str, guard: str = "closed") ->
     elif guard == "fields":
         settings = settings.replace(b'name="Field" oor:op="fuse"><value>false</value>',
                                     b'name="Field" oor:op="fuse"><value>true</value>')
+        settings = settings.replace(b'name="ForceImportWWFieldsAsGenericFields" oor:op="fuse"><value>true</value>',
+                                    b'name="ForceImportWWFieldsAsGenericFields" oor:op="fuse"><value>false</value>')
     elif guard == "macros":
         settings = settings.replace(b'name="MacroSecurityLevel" oor:op="fuse"><value>3</value>',
                                     b'name="MacroSecurityLevel" oor:op="fuse"><value>0</value>')
@@ -78,7 +86,15 @@ def libreoffice(source: Path, folder: Path, kind: str, guard: str = "closed") ->
     output_filter = {"pdf": PDF_FILTER, "html": HTML_FILTER}[kind]
     _call([TOOLS["libreoffice"], f"-env:UserInstallation={profile.as_uri()}", "--headless", "--norestore",
            "--convert-to", output_filter, "--outdir", str(folder), str(source)], folder, 40)
-    return folder / f"{source.stem}.{kind}"
+    output = folder / f"{source.stem}.{kind}"
+    if kind == "html":
+        exported = output.read_bytes()
+        rendered = GENERIC_FIELD.sub(rb"\1", exported)
+        if FIELD_MARKERS.search(rendered):
+            raise ValueError("Unsupported generic field markup in Writer HTML")
+        if rendered != exported:
+            output.write_bytes(rendered)
+    return output
 
 
 def chromium(source: Path, folder: Path) -> Path:

@@ -313,6 +313,36 @@ def test_worker_executes_all_three_routes_without_a_host_producer(pin, tmp_path,
     assert {row["marks"]["mac_marks"] for row in receipt["chains"].values()} == {1}
 
 
+@pytest.mark.parametrize("guard, generic", [("closed", b"true"), ("fields", b"false"), ("links", b"true"),
+                                           ("macros", b"true")])
+def test_writer_keeps_cached_field_results_in_browser_input(tmp_path, monkeypatch, guard, generic):
+    source = tmp_path / "source.docx"
+    source.write_bytes(b"invented source")
+
+    def call(args, home, timeout):
+        profile = (home / "profile/user/registrymodifications.xcu").read_bytes()
+        assert (b'name="ForceImportWWFieldsAsGenericFields" oor:op="fuse"><value>'
+                + generic + b"</value>") in profile
+        (home / "source.html").write_bytes(b"<p>before \x07SUBJECT\x03cached value\x08 after</p>")
+
+    monkeypatch.setattr(worker, "_call", call)
+    result = worker.libreoffice(source, tmp_path / "out", "html", guard)
+    assert result.read_bytes() == b"<p>before cached value after</p>"
+    assert source.read_bytes() == b"invented source"
+
+
+@pytest.mark.parametrize("fields", [b"\x07SUBJECT\x03no end", b"\x07SUBJECT\x03<span>styled</span>\x08"])
+def test_writer_refuses_unhandled_generic_field_markup(tmp_path, monkeypatch, fields):
+    source = tmp_path / "source.docx"
+
+    def call(args, home, timeout):
+        (home / "source.html").write_bytes(b"<p>" + fields + b"</p>")
+
+    monkeypatch.setattr(worker, "_call", call)
+    with pytest.raises(ValueError, match="Unsupported generic field markup"):
+        worker.libreoffice(source, tmp_path / "out", "html")
+
+
 @pytest.mark.parametrize("change,status", [(None, "repeatable"), ("pages", "different_pages"),
                                            ("text_sha256", "different_text"), ("failed", "producer_failed")])
 def test_two_fresh_exports_compare_text_and_pages(tmp_path, monkeypatch, change, status):
