@@ -167,3 +167,28 @@ def test_batch_drops_on_one_failed_chain(tmp_path, monkeypatch, blocked_fetch):
     assert calls == expected
     reason = "fetch_attempt" if blocked_fetch else "export_failed"
     assert summary["drops_by_reason"] == {f"libreoffice/{reason}": 1}
+
+
+def test_failed_word_witness_blocks_chosen_export(tmp_path, monkeypatch):
+    sources, screened, ledger, selection = _selection(tmp_path)
+    ledger["scope"] = "published"
+    screened.write_text(json.dumps(ledger))
+    selection.update(scope="published", lead_go="lead", eval_acceptance="eval", word_go="owner",
+                     screen_sha256=pdf_e.digest(screened))
+    spec = {"scope": "published", "versions": {}}
+    pin, listing = tmp_path/"pin.json", tmp_path/"published.json"
+    pin.write_text(json.dumps(spec))
+    listing.write_text(json.dumps(selection))
+    monkeypatch.setattr(pdf_e, "snapshot", lambda *_: spec)
+    monkeypatch.setattr(pdf_e, "require_disconnected_word_host", lambda: None)
+    monkeypatch.setattr(pdf_e, "_export", lambda *_a, **_k: pytest.fail("a chosen file reached Word"))
+
+    def witness(folder, *, published):
+        assert published
+        folder.mkdir()
+        return {"cached_ref_preserved": False}
+
+    monkeypatch.setattr(pdf_e, "word_field_witness", witness)
+    with pytest.raises(pdf_e_safety.IsolationError, match="refreshes"):
+        pdf_e.run(listing, pdf_e.digest(listing), pin, pdf_e.digest(pin), sources, tmp_path/"adapter",
+                  tmp_path/"output", screened, pdf_e.digest(screened), ["word"])

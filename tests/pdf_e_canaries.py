@@ -10,7 +10,7 @@ from threading import Thread
 import sys
 
 from hdocsyngen import pdf_e, producers
-from hdocsyngen.pdf_e_runtime import CHROME_OFFLINE, denying_proxy
+from hdocsyngen.pdf_e_runtime import CHROME_OFFLINE, denying_proxy, word_field_witness
 from hdocsyngen.pdf_e_safety import quiet_run
 
 from pdf_e_fixtures import canary_set
@@ -79,6 +79,8 @@ def run(root):
                 assert TOKEN not in "".join(page.get_text() for page in document)
             text_checks += 1
         assert text_checks == 6 and receipt["summary"]["kept"] == 2
+        field_witness = word_field_witness(root/"word-field-witness", published=False)
+        (root/"word-field-witness"/"receipt.json").write_bytes(pdf_e.json_bytes(field_witness))
 
         # Positive fixtures exist only here and name only this loopback listener.
         def probe_browser(extra):
@@ -144,7 +146,8 @@ def run(root):
                   "positive": {"browser_remote": chrome_hit, "libreoffice_remote": lo_odt_hit or lo_html_hit,
                                "word_remote_image": word_remote["image"], "word_remote_template": word_remote["template"]},
                   "extra_controls": {"libreoffice_odt": lo_odt_hit, "libreoffice_html": lo_html_hit,
-                                     "word_local_image": local_hit}}
+                                     "word_local_image": local_hit},
+                  "word_cached_ref_preserved": field_witness["cached_ref_preserved"]}
         (root/"canary-receipt.json").write_bytes(pdf_e.json_bytes(report))
         print(json.dumps(report, sort_keys=True))
         return not (chrome_denial and all(report["positive"].values()))

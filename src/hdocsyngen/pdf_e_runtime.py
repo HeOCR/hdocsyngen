@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import producers
-from .pdf_e_safety import FetchAttempt, IsolationError, quiet_run
+from .pdf_e_safety import FetchAttempt, IsolationError, inspect_source, quiet_run
 
 
 CHROME_OFFLINE = (
@@ -185,3 +185,36 @@ def word_print(source, out, *, published):
                                     "disconnected_host_verified": published}
     receipt["network_observation"] = observation
     return receipt
+
+
+WORD_FIELD_CACHE_MARK = "INVENTED CACHED VALUE"
+
+
+def word_field_witness(out, *, published):
+    """Exercise the known REF refresh case before opening any chosen source."""
+    from io import BytesIO
+    from zipfile import ZIP_DEFLATED, ZipFile
+
+    import fitz
+
+    from .tree import Document, Meta, Paragraph, Run
+    from .writers import docx
+
+    out.mkdir(mode=0o700)
+    tree = Document(doc_id="word-e-field-witness", meta=Meta(template="pdf-d-e", look="plain", seed=7, font="Heebo"),
+                    body=[Paragraph("p1", [Run("Invented field witness")])])
+    payload = f'''<w:p><w:bookmarkStart w:id="1" w:name="Invented"/><w:r><w:t>INVENTED REFERENCE VALUE</w:t></w:r>
+        <w:bookmarkEnd w:id="1"/></w:p><w:p><w:fldSimple w:instr="REF Invented">
+        <w:r><w:t>{WORD_FIELD_CACHE_MARK}</w:t></w:r></w:fldSimple></w:p>'''.encode()
+    source = out / "word-field-witness.docx"
+    with ZipFile(BytesIO(docx.write(tree))) as original, ZipFile(source, "w", compression=ZIP_DEFLATED) as package:
+        for name in original.namelist():
+            data = original.read(name)
+            if name == "word/document.xml":
+                data = data.replace(b"<w:sectPr>", payload + b"<w:sectPr>", 1)
+            package.writestr(name, data)
+    inspect_source(source)
+    receipt = word_print(source, out, published=published)
+    with fitz.open(out / receipt["outputs"]["pdf"]["path"]) as pdf:
+        preserved = WORD_FIELD_CACHE_MARK in " ".join(" ".join(p.get_text().split()) for p in pdf)
+    return {"cached_ref_preserved": preserved, "receipt": receipt}

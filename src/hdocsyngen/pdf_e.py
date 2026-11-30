@@ -13,7 +13,9 @@ import re
 import sys
 
 from . import producers
-from .pdf_e_runtime import CHROME_OFFLINE, WORD_DISCLOSURE, chrome_print, require_disconnected_word_host, word_print
+from .pdf_e_runtime import (
+    CHROME_OFFLINE, WORD_DISCLOSURE, chrome_print, require_disconnected_word_host, word_field_witness, word_print,
+)
 from .pdf_e_safety import (
     FetchAttempt, IsolationError, LO_SEATBELT, LibreOfficeSandbox, Rejected, inspect_html, inspect_source, quiet_run,
 )
@@ -271,6 +273,11 @@ def run(list_path, list_sha, pin_path, pin_sha, source_root, adapter, out, scree
     if not selection:
         raise ValueError("empty source list")
     out.mkdir(mode=0o700)
+    if scope == "published" and "word" in requested:
+        witness = word_field_witness(out / "word-field-witness", published=True)
+        _private_json(out / "word-field-witness" / "receipt.json", witness)
+        if not witness["cached_ref_preserved"]:
+            raise IsolationError("Word refreshes the invented cached REF field")
     sandbox = LibreOfficeSandbox(out / "libreoffice.sb") if set(requested) & {"libreoffice", "browser"} else None
     records, reasons, methods = [], Counter(), Counter()
     complete = set(requested) == set(CHAINS)
