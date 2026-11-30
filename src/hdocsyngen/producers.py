@@ -115,21 +115,17 @@ def _word_bridge():
 
 WORD_OFFLINE_OPTIONS = '''
   if (count of documents) is not 0 then error "Word export session must be empty"
-  set automation security to msoAutomationSecurityForceDisable
-  set update links at open of settings to false
+'''
+WORD_VERIFY_EXISTING_OPTIONS = '''
   if automation security is not msoAutomationSecurityForceDisable then error "macro security unavailable"
   if update links at open of settings is not false then error "link setting unavailable"
-  try
-    set update links at print of settings to false
-  end try
-  try
-    set update fields at print of settings to false
-  end try
+  if update links at print of settings is not false then error "print link setting unavailable"
+  if update fields at print of settings is not false then error "print field setting unavailable"
 '''
 
 
 def word_convert(docx: Path, out_dir: Path, outputs=("pdf", "docx", "labels"), timeout: int = 240,
-                 *, safe_open: bool = False) -> dict:
+                 *, safe_open: bool = False, verify_existing_options: bool = False) -> dict:
     """Use Word's local save-as PDF or DOCX and native list strings."""
     formats = {"pdf": "format PDF", "docx": "format document"}
     if set(outputs) - (formats.keys() | {"labels"}) or (safe_open and outputs != ("pdf",)):
@@ -160,6 +156,8 @@ def word_convert(docx: Path, out_dir: Path, outputs=("pdf", "docx", "labels"), t
         save_script = "\n".join(saves)
         labels = LABELS_SCRIPT if "labels" in outputs else '  set out to ""\n'
         security = WORD_OFFLINE_OPTIONS if safe_open else ""
+        if verify_existing_options:
+            security += WORD_VERIFY_EXISTING_OPTIONS
         open_options = " with read only without confirm conversions" if safe_open else ""
         script = f'''tell application "Microsoft Word"
 {security}
@@ -281,11 +279,11 @@ CHROME_FLAGS = ("--headless", "--disable-gpu", "--no-first-run", "--no-default-b
             "--run-all-compositor-stages-before-draw")
 
 
-def chrome_convert(html: Path, out_dir: Path, timeout: int = 120) -> dict:
+def chrome_convert(html: Path, out_dir: Path, timeout: int = 120, *, network_flags=()) -> dict:
     v0 = chrome_version()
     out_dir.mkdir(parents=True, exist_ok=True)
     dst = (out_dir / f"{html.stem}.chrome.pdf").resolve()
-    opts = list(CHROME_FLAGS)
+    opts = [*CHROME_FLAGS, *network_flags]
     with tempfile.TemporaryDirectory() as scratch:
         temp = Path(scratch)
         fresh_pdf = temp / "output.pdf"

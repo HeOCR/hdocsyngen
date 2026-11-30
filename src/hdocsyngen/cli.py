@@ -121,9 +121,11 @@ def cmd_pdf_d_e(a) -> int:
     try:
         if a.phase == "pin":
             pdf_e.pin(a.adapter, a.scope, a.out)
+        elif a.phase == "screen":
+            pdf_e.screen(a.pool, a.pool_sha256, a.source_root, a.out)
         else:
             pdf_e.run(a.input_list, a.list_sha256, a.chain_pin, a.chain_pin_sha256,
-                      a.source_root, a.adapter, a.out)
+                      a.source_root, a.adapter, a.out, a.screen_ledger, a.screen_sha256, a.chain)
     except IsolationError as error:
         print(f"PDF-D E blocked: {error}", file=sys.stderr)
         return 1
@@ -220,10 +222,16 @@ def main(argv: list[str] | None = None) -> int:
     pin.add_argument("--scope", choices=("synthetic", "published"), required=True)
     pin.add_argument("--out", type=Path, required=True)
     pin.set_defaults(func=cmd_pdf_d_e)
-    part_e_run = steps.add_parser("run", help="run a pinned list under host network isolation")
-    for name in ("input-list", "chain-pin", "source-root", "adapter", "out"):
+    screening = steps.add_parser("screen", help="screen a pinned pool before seeded selection")
+    for name in ("pool", "source-root", "out"):
+        screening.add_argument("--" + name, type=Path, required=True)
+    screening.add_argument("--pool-sha256", required=True)
+    screening.set_defaults(func=cmd_pdf_d_e)
+    part_e_run = steps.add_parser("run", help="run a pinned, screened list with per-chain controls")
+    part_e_run.add_argument("--chain", choices=("word", "libreoffice", "browser"), action="append")
+    for name in ("input-list", "chain-pin", "screen-ledger", "source-root", "adapter", "out"):
         part_e_run.add_argument("--" + name, type=Path, required=True)
-    for name in ("list-sha256", "chain-pin-sha256"):
+    for name in ("list-sha256", "chain-pin-sha256", "screen-sha256"):
         part_e_run.add_argument("--" + name, required=True)
     part_e_run.set_defaults(func=cmd_pdf_d_e)
     generated = sub.add_parser("pdf-d-g", help="build a source-verified PDF-D G matrix of invented PDFs")

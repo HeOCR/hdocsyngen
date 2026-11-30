@@ -1,12 +1,12 @@
 from collections import Counter
+from pathlib import Path
 from types import SimpleNamespace
 import json
-import socket
 
 import pytest
 
-from hdocsyngen import pdf_e, pdf_e_safety, producers
-from pdf_e_fixtures import office
+from hdocsyngen import pdf_e, pdf_e_runtime, pdf_e_safety, producers
+from pdf_e_fixtures import REL, _word_body, _replace_part, canary_set, office
 
 
 @pytest.mark.parametrize("extension", ["docx", "odt"])
@@ -16,36 +16,70 @@ def test_clean_package(tmp_path, extension):
     pdf_e_safety.inspect_source(source)
 
 
-@pytest.mark.parametrize(("fault", "reason"), [
-    ("template", "fetch_template"), ("image", "fetch_image"), ("field", "fetch_field"),
-    ("macro", "active_content"),
-])
-def test_active_package_never_enters_a_producer(tmp_path, monkeypatch, capsys, fault, reason):
+def _ledger(tmp_path):
+    pool = canary_set(tmp_path / "pool", "http://127.0.0.1:9231", "file:///made-up-canary.txt")
+    out = tmp_path / "screen.json"
+    raw = {p.name: p.read_bytes() for p in pool.parent.iterdir()}
+    pdf_e.screen(pool, pdf_e.digest(pool), pool.parent, out)
+    assert raw == {p.name: p.read_bytes() for p in pool.parent.iterdir()}
+    return pool, out, json.loads(out.read_bytes())
+
+
+def test_canaries_drop_before_seeded_selection(tmp_path, capsys):
+    _, _, ledger = _ledger(tmp_path)
+    assert {row["file"] for row in ledger["kept"]} == {"plain.docx", "plain.odt"}
+    expected = {
+        "template.docx": "fetch_template", "image.docx": "fetch_image", "field.docx": "field_not_allowed",
+        "macro.docx": "active_content", "nested.docx": "field_not_allowed", "local-file.docx": "field_not_allowed",
+        "altchunk.docx": "active_content", "embed.docx": "active_content", "activex.docx": "active_content",
+        "stray-web.docx": "stray_address", "stray-file.docx": "stray_address", "stray-unc.docx": "stray_address",
+        "odt-image.odt": "fetch_image", "odt-linked-section.odt": "active_content",
+        "odt-script.odt": "active_content", "odt-field.odt": "field_not_allowed",
+    }
+    assert {r["file"]: r["reason"] for r in ledger["dropped"]} == expected
+    assert json.loads(capsys.readouterr().out)["eligible"] == 2
+
+
+def test_split_internal_and_nested_fields(tmp_path):
     source = tmp_path / "source.docx"
-    office(source, fault)
-    pin = tmp_path / "pin.json"
-    listing = tmp_path / "list.json"
-    chain_settings = {"scope": "synthetic", "versions": {}}
-    pin.write_text(json.dumps(chain_settings))
-    listing.write_text(json.dumps({"schema": pdf_e.INPUT_SCHEMA, "scope": "synthetic", "seed": 7,
-        "documents": [{"id": "fixture", "file": source.name, "sha256": pdf_e.digest(source)}]}))
-    monkeypatch.setattr(pdf_e, "HostFirewall", lambda: SimpleNamespace(check=lambda: None, run=lambda *_: None))
-    monkeypatch.setattr(pdf_e, "snapshot", lambda *_: chain_settings)
-    monkeypatch.setattr(pdf_e, "_export", lambda *_: pytest.fail("a producer was invoked"))
-    out = tmp_path / "out"
-    pdf_e.run(listing, pdf_e.digest(listing), pin, pdf_e.digest(pin), tmp_path, tmp_path/"adapter", out)
-    summary = json.loads(capsys.readouterr().out)
-    assert summary["kept"] == 0
-    assert summary["drops_by_reason"] == {f"source/{reason}": 1}
-    assert [p.name for p in out.iterdir()] == ["manifest.json"]
+    office(source)
+    _word_body(source, """<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>
+      <w:r><w:instrText>PA</w:instrText></w:r><w:r><w:instrText>GE</w:instrText></w:r>
+      <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+      <w:fldSimple w:instr="REF invented"><w:r><w:t>42</w:t></w:r></w:fldSimple>
+      <w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>""")
+    pdf_e_safety.inspect_source(source)
+
+
+def test_ordinary_hyperlink_and_embedded_stray_address(tmp_path):
+    source = tmp_path / "source.docx"
+    office(source)
+    url = "https://example.com/invented"
+    _replace_part(source, "word/_rels/document.xml.rels", lambda xml: xml.replace(
+        b"</Relationships>", f'<Relationship Id="rIdSafe" Type="{REL}/hyperlink" Target="{url}" TargetMode="External"/></Relationships>'.encode()))
+    _word_body(source, f'''<w:p><w:hyperlink xmlns:r="{REL}" r:id="rIdSafe">
+       <w:r><w:t>{url}</w:t></w:r></w:hyperlink></w:p>''')
+    pdf_e_safety.inspect_source(source)
+    _word_body(source, '<w:p><w:r><w:t>ht</w:t></w:r><w:r><w:t>tps://example.com/unused</w:t></w:r></w:p>')
+    with pytest.raises(pdf_e_safety.Rejected, match="stray_address"):
+        pdf_e_safety.inspect_source(source)
+
+
+def test_svg_with_an_active_event_is_excluded(tmp_path):
+    source = tmp_path / "source.docx"
+    office(source)
+    _replace_part(source, "word/media/fixture.svg", lambda _: b'<svg onload="fixture()"><rect/></svg>')
+    with pytest.raises(pdf_e_safety.Rejected, match="active_content"):
+        pdf_e_safety.inspect_source(source)
 
 
 @pytest.mark.parametrize("html", [
     '<meta http-equiv="refresh" content="0;url=https://example.com">',
-    '<img src="https://example.com/a.png">',
-    '<img src="../secret.png">',
+    '<img src="https://example.com/a.png">', '<img src="../invented.png">',
     '<style>p { background: url(https://example.com/t.png); }</style>',
     '<script>fetch("http://127.0.0.1/file")</script>',
+    '<a href="https://example.com/invented">ordinary source hyperlink</a>',
+    '<p>http://example.com/invented</p>',
 ])
 def test_browser_intermediate_rejects_active_markup(tmp_path, html):
     page = tmp_path / "main.html"
@@ -54,66 +88,66 @@ def test_browser_intermediate_rejects_active_markup(tmp_path, html):
         pdf_e_safety.inspect_html(page)
 
 
-def test_coverage_threshold_and_pinned_adapter_contract(tmp_path):
+def test_chrome_network_profile_keeps_native_sandbox(tmp_path, monkeypatch):
+    seen = []
+    def chrome(source, out, *, network_flags):
+        seen.extend(network_flags)
+        return {}
+    monkeypatch.setattr(producers, "chrome_convert", chrome)
+    assert pdf_e_runtime.chrome_print(tmp_path/"input.html", tmp_path)["network"]["native_sandbox"]
+    assert "--proxy-bypass-list=<-loopback>" in seen
+    assert any(flag.startswith("--proxy-server=http://127.0.0.1:") for flag in seen)
+    assert not any("no-sandbox" in opt for opt in seen + list(producers.CHROME_FLAGS))
+
+
+def test_coverage_threshold_and_pinned_adapter_contract(tmp_path, monkeypatch):
     state = {"eligible_words": 5, "matched_words": 3, "method": "verification_ocr", "substituted_fonts": []}
-    adapter = SimpleNamespace(run=lambda *_: SimpleNamespace(stdout=json.dumps(state)))
+    monkeypatch.setattr(pdf_e, "quiet_run", lambda *_: SimpleNamespace(stdout=json.dumps(state)))
     source, pdf = tmp_path/"source.docx", tmp_path/"source.pdf"
-    assert pdf_e._coverage(tmp_path/"adapter", source, pdf, adapter)["matched_words"] == 3
+    assert pdf_e._coverage(tmp_path/"adapter", source, pdf)["matched_words"] == 3
     state["matched_words"] = 2
     with pytest.raises(pdf_e_safety.Rejected, match="low_word_coverage"):
-        pdf_e._coverage(tmp_path/"adapter", source, pdf, adapter)
+        pdf_e._coverage(tmp_path/"adapter", source, pdf)
 
 
-def test_host_filter_rejects_firewall_exceptions_and_states(monkeypatch):
-    records = {"info": "Status: Enabled", "rules": pdf_e_safety.PF_RULE, "states": "", "Interfaces": "lo0\nen0"}
-    monkeypatch.setattr(pdf_e_safety, "_pf", lambda k, **_: records[k])
-    monkeypatch.setattr(pdf_e_safety, "_loopback_denied", lambda *_: None)
-    guard = pdf_e_safety.HostFirewall()
-    records["states"] = "existing session"
-    with pytest.raises(pdf_e_safety.IsolationError):
-        guard.check()
-    records["states"] = ""
-    records["rules"] += "\npass out quick all"
-    with pytest.raises(pdf_e_safety.IsolationError):
-        guard.check()
-    records["rules"] = pdf_e_safety.PF_RULE
-    records["Interfaces"] = "lo0\nen0 (skip)"
-    with pytest.raises(pdf_e_safety.IsolationError):
-        guard.check()
+def _selection(tmp_path):
+    pool, screened, ledger = _ledger(tmp_path)
+    return pool.parent, screened, ledger, {"schema": pdf_e.INPUT_SCHEMA, "scope": "synthetic", "seed": 7,
+             "screen_sha256": pdf_e.digest(screened), "documents": [ledger["kept"][1]]}
 
 
-def test_blocked_packet_fails_command(monkeypatch):
-    counters = iter((42, 43))
-    firewall = pdf_e_safety.HostFirewall.__new__(pdf_e_safety.HostFirewall)
-    monkeypatch.setattr(firewall, "check", lambda: None)
-    monkeypatch.setattr(firewall, "blocked_packets", lambda: next(counters))
-    monkeypatch.setattr(pdf_e_safety.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=0))
-    with pytest.raises(pdf_e_safety.FetchAttempt):
-        firewall.run(["test"], 1)
+def test_word_go_precedes_reading_members_and_other_chains_can_proceed(tmp_path, monkeypatch):
+    sources, screened, ledger, selection = _selection(tmp_path)
+    selection.update(scope="published", lead_go="lead", eval_acceptance="eval")
+    ledger["scope"] = "published"
+    monkeypatch.setattr(pdf_e, "_members", lambda *_: pytest.fail("opened a source"))
+    with pytest.raises(pdf_e_safety.IsolationError, match="explicit Word GO"):
+        list(pdf_e.inputs(selection, sources, "published", ledger, pdf_e.digest(screened), ["word"]))
+    monkeypatch.setattr(pdf_e, "_members", lambda *_: iter(()))
+    assert list(pdf_e.inputs(selection, sources, "published", ledger, pdf_e.digest(screened), ["browser"])) == []
 
 
-def test_unfiltered_loopback_is_not_a_pass():
-    with pytest.raises(pdf_e_safety.IsolationError, match="loopback"):
-        pdf_e_safety._loopback_denied(socket.AF_INET, "127.0.0.1")
+def test_chosen_list_cannot_use_a_screened_drop(tmp_path):
+    sources, screened, ledger, selection = _selection(tmp_path)
+    selection["documents"] = ledger["dropped"][:1]
+    with pytest.raises(ValueError, match="did not pass"):
+        list(pdf_e.inputs(selection, sources, "synthetic", ledger, pdf_e.digest(screened), ["browser"]))
 
 
 @pytest.mark.parametrize("blocked_fetch", [False, True])
 def test_batch_drops_on_one_failed_chain(tmp_path, monkeypatch, blocked_fetch):
-    source = tmp_path/"fixture.odt"
-    office(source)
+    sources, screened, ledger, selection = _selection(tmp_path)
     spec = {"scope":"synthetic", "versions":{}}
     pin, listing = tmp_path/"pin.json", tmp_path/"selection.json"
     pin.write_text(json.dumps(spec))
-    listing.write_text(json.dumps({"schema":pdf_e.INPUT_SCHEMA, "scope":"synthetic", "seed":2,
-         "documents":[{"id":"case", "file":source.name, "sha256":pdf_e.digest(source)}]}))
-    monkeypatch.setattr(pdf_e, "HostFirewall", lambda: SimpleNamespace(check=lambda: None, run=lambda *_: None))
+    listing.write_text(json.dumps(selection))
+    monkeypatch.setattr(pdf_e, "LibreOfficeSandbox", lambda _: None)
     monkeypatch.setattr(pdf_e, "snapshot", lambda *_: spec)
     monkeypatch.setattr(pdf_e, "_pdf_check", lambda _: (1, ["Heebo"]))
     monkeypatch.setattr(pdf_e, "_coverage", lambda *_: {"method":"text_layer"})
     calls = Counter()
-    def exporter(chain, local, where, _):
+    def exporter(chain, local, where, *_args, **_kwargs):
         calls[chain] += 1
-        assert local.suffix == ".odt"
         if chain == "libreoffice":
             if blocked_fetch:
                 raise pdf_e_safety.FetchAttempt("fetch_attempt")
@@ -123,7 +157,8 @@ def test_batch_drops_on_one_failed_chain(tmp_path, monkeypatch, blocked_fetch):
         return {"outputs":{"pdf":{"path":"p.pdf", "sha256":pdf_e.digest(saved)}}}, []
     monkeypatch.setattr(pdf_e, "_export", exporter)
     out = tmp_path/"output"
-    pdf_e.run(listing, pdf_e.digest(listing), pin, pdf_e.digest(pin), tmp_path, tmp_path/"adapter", out)
+    pdf_e.run(listing, pdf_e.digest(listing), pin, pdf_e.digest(pin), sources, tmp_path/"adapter", out,
+              screened, pdf_e.digest(screened))
     summary = json.loads((out/"manifest.json").read_text())["summary"]
     assert summary["kept"] == 0
     expected = {"word": 1, "libreoffice": 1}
