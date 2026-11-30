@@ -115,17 +115,18 @@ def cmd_pilot_matrix(a) -> int:
 
 
 def cmd_pdf_d_e(a) -> int:
-    from . import pdf_e
+    from . import pdf_e, pdf_e_export
     from .pdf_e_safety import IsolationError
 
     try:
         if a.phase == "pin":
-            pdf_e.pin(a.adapter, a.scope, a.out)
+            pdf_e_export.pin(a.adapter, a.scope, a.out, a.tectonic_cache)
         elif a.phase == "screen":
             pdf_e.screen(a.pool, a.pool_sha256, a.source_root, a.out)
         else:
-            pdf_e.run(a.input_list, a.list_sha256, a.chain_pin, a.chain_pin_sha256,
-                      a.source_root, a.adapter, a.out, a.screen_ledger, a.screen_sha256, a.chain)
+            pdf_e_export.run(a.input_list, a.list_sha256, a.chain_pin, a.chain_pin_sha256,
+                             a.source_root, a.adapter, a.out, a.screen_ledger, a.screen_sha256,
+                             a.canary_receipt, a.canary_sha256)
     except IsolationError as error:
         print(f"PDF-D E blocked: {error}", file=sys.stderr)
         return 1
@@ -221,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     pin.add_argument("--adapter", type=Path, required=True)
     pin.add_argument("--scope", choices=("synthetic", "published"), required=True)
     pin.add_argument("--out", type=Path, required=True)
+    pin.add_argument("--tectonic-cache", type=Path, help="include the optional offline Pandoc/LaTeX chain")
     pin.set_defaults(func=cmd_pdf_d_e)
     screening = steps.add_parser("screen", help="screen a pinned pool before seeded selection")
     for name in ("pool", "source-root", "out"):
@@ -228,7 +230,8 @@ def main(argv: list[str] | None = None) -> int:
     screening.add_argument("--pool-sha256", required=True)
     screening.set_defaults(func=cmd_pdf_d_e)
     part_e_run = steps.add_parser("run", help="run a pinned, screened list with per-chain controls")
-    part_e_run.add_argument("--chain", choices=("word", "libreoffice", "browser"), action="append")
+    part_e_run.add_argument("--canary-receipt", type=Path, help="required for a published export")
+    part_e_run.add_argument("--canary-sha256", help="SHA-256 of the invented-file canary receipt")
     for name in ("input-list", "chain-pin", "screen-ledger", "source-root", "adapter", "out"):
         part_e_run.add_argument("--" + name, type=Path, required=True)
     for name in ("list-sha256", "chain-pin-sha256", "screen-sha256"):

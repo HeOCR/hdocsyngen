@@ -1,5 +1,6 @@
 """Live macOS canary rehearsal using only fixtures created in this script."""
 
+from argparse import ArgumentParser
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
@@ -7,10 +8,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-import sys
 
-from hdocsyngen import pdf_e, producers
-from hdocsyngen.pdf_e_runtime import CHROME_OFFLINE, denying_proxy, word_field_witness, word_outside_witness
+from hdocsyngen import pdf_e, pdf_e_export, producers
+from hdocsyngen.pdf_e_runtime import CHROME_OFFLINE, denying_proxy
 from hdocsyngen.pdf_e_safety import quiet_run
 
 from pdf_e_fixtures import canary_set
@@ -46,12 +46,12 @@ def listener():
             job.join()
 
 
-def run(root):
+def run(root, tectonic_cache=None):
     import fitz
 
     root.mkdir(mode=0o700)
     adapter = Path(__file__).with_name("pdf_e_fixture_adapter.py").resolve()
-    with listener() as (server, url), TemporaryDirectory(prefix=".e5-canary-", dir=producers.WORD_WORKDIR) as directory:
+    with listener() as (server, url), TemporaryDirectory(prefix=".a8-canary-", dir=root) as directory:
         bridge = Path(directory)
         local = bridge/"canary.txt"
         local.write_text(TOKEN, encoding="utf-8")
@@ -68,21 +68,24 @@ def run(root):
         chosen.write_bytes(pdf_e.json_bytes({"schema": pdf_e.INPUT_SCHEMA, "scope": "synthetic", "seed": 7,
                 "screen_sha256": pdf_e.digest(screened), "documents": ledger["kept"]}))
         pin = root/"chain-pin.json"
-        pdf_e.pin(adapter, "synthetic", pin)
-        pdf_e.run(chosen, pdf_e.digest(chosen), pin, pdf_e.digest(pin), pool.parent, adapter, root/"accepted",
-                  screened, pdf_e.digest(screened))
+        pdf_e_export.pin(adapter, "synthetic", pin, tectonic_cache)
+        pdf_e_export.run(chosen, pdf_e.digest(chosen), pin, pdf_e.digest(pin), pool.parent, adapter,
+                         root/"accepted", screened, pdf_e.digest(screened))
         assert not server.hits
         receipt = json.loads((root/"accepted"/"manifest.json").read_bytes())
-        text_checks = 0
-        for path in (root/"accepted").glob("*/*/*.pdf"):
-            with fitz.open(path) as document:
-                assert TOKEN not in "".join(page.get_text() for page in document)
-            text_checks += 1
-        assert text_checks == 6 and receipt["summary"]["kept"] == 2
-        outside = word_outside_witness(root/"word-outside-witness", published=False)
-        (root/"word-outside-witness"/"receipt.json").write_bytes(pdf_e.json_bytes(outside))
-        field_witness = word_field_witness(root/"word-field-witness", published=False)
-        (root/"word-field-witness"/"receipt.json").write_bytes(pdf_e.json_bytes(field_witness))
+        text_checks = required_checked = 0
+        for item in receipt["documents"]:
+            for chain, lane in item["chains"].items():
+                if not lane["passed"]:
+                    continue
+                pin_pdf = lane["steps"][-1]["outputs"]["pdf"]
+                path = root/"accepted"/item["id"]/chain/pin_pdf["path"]
+                assert pdf_e.digest(path) == pin_pdf["sha256"]
+                with fitz.open(path) as document:
+                    assert TOKEN not in "".join(page.get_text() for page in document)
+                text_checks += 1
+                required_checked += chain in pdf_e_export.REQUIRED
+        assert required_checked == 4 and receipt["summary"]["kept"] == 2
 
         # Positive fixtures exist only here and name only this loopback listener.
         def probe_browser(extra):
@@ -119,42 +122,28 @@ def run(root):
                 producers.lo_convert(positive, root/"lo-html-positive", outputs=("pdf",))
             lo_html_hit = "/lo-html-positive.png" in server.hits
 
-        word_remote = {}
-        for item in ("image", "template"):
-            before = len(server.hits)
-            # Bypass the screen only here, on the fixture authored above.
-            with producers.command_scope(quiet_run):
-                producers.word_convert(pool.parent/f"{item}.docx", root/f"word-{item}-positive",
-                                       outputs=("pdf",), timeout=20, safe_open=True)
-            word_remote[item] = f"/{item}" in server.hits[before:]
-
-        local_hit = False
-        try:
-            directory = root/"word-local-image-positive"
-            with producers.command_scope(quiet_run):
-                got = producers.word_convert(pool.parent/"local-image.docx", directory,
-                                             outputs=("pdf",), timeout=15, safe_open=True)
-            with fitz.open(directory/got["outputs"]["pdf"]["path"]) as pdf:
-                for page in pdf:
-                    for item in page.get_images():
-                        pix = fitz.Pixmap(pdf, item[0])
-                        if pix.n >= 3 and all(abs(a-b) <= 6 for a,b in zip(pix.pixel(0,0), rgb)):
-                            local_hit = True
-        except producers.ProducerError:
-            pass
-        report = {"accepted": receipt["summary"]["kept"], "accepted_local_marker_hits": 0,
-                  "accepted_listener_hits": 0, "screen_drops": len(ledger["dropped"]),
-                  "negative_pdf_checks": text_checks, "chrome_proxy_denial": chrome_denial,
-                  "positive": {"browser_remote": chrome_hit, "libreoffice_remote": lo_odt_hit or lo_html_hit,
-                               "word_remote_image": word_remote["image"], "word_remote_template": word_remote["template"]},
-                  "extra_controls": {"libreoffice_odt": lo_odt_hit, "libreoffice_html": lo_html_hit,
-                                     "word_local_image": local_hit},
-                  "word_fields": field_witness["internal"],
-                  "word_outside": {key: value for key, value in outside.items() if key != "receipt"}}
+        summary = receipt["summary"]
+        report = {"schema": pdf_e_export.CANARY_SCHEMA, "scope": "synthetic",
+                  "chain_identity": pdf_e_export.chain_identity(json.loads(pin.read_bytes())),
+                  "accepted": summary["kept"], "pages": summary["pages"], "page_count_chain": summary["page_count_chain"],
+                  "accepted_listener_hits": 0, "accepted_local_marker_hits": 0,
+                  "screen_drops": len(ledger["dropped"]), "negative_pdf_checks": required_checked,
+                  "all_pdf_checks": text_checks, "chrome_proxy_denial": chrome_denial,
+                  "positive": {"browser_remote": chrome_hit, "libreoffice_remote": lo_odt_hit or lo_html_hit},
+                  "extra_controls": {"libreoffice_odt": lo_odt_hit, "libreoffice_html": lo_html_hit},
+                  "disclosure": summary["disclosure"]}
+        if tectonic_cache is not None:
+            report["optional_passed_on_admitted"] = summary["optional"]["passed_on_admitted"]
+            report["optional_disclosure"] = summary["optional"]["disclosure"]
         (root/"canary-receipt.json").write_bytes(pdf_e.json_bytes(report))
         print(json.dumps(report, sort_keys=True))
-        return not (chrome_denial and all(report["positive"].values()))
+        return not (chrome_denial and all(report["positive"].values())
+                    and (tectonic_cache is None or report["optional_passed_on_admitted"] == 2))
 
 
 if __name__ == "__main__":
-    raise SystemExit(run(Path(sys.argv[1])))
+    parser = ArgumentParser()
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--tectonic-cache", type=Path)
+    args = parser.parse_args()
+    raise SystemExit(run(args.root, args.tectonic_cache))

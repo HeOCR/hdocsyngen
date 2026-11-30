@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from hdocsyngen import pdf_e, pdf_e_runtime, pdf_e_safety, producers
+from hdocsyngen import pdf_e, pdf_e_export, pdf_e_runtime, pdf_e_safety, producers
 from pdf_e_fixtures import REL, _word_body, _replace_part, canary_set, office
 
 
@@ -119,17 +119,6 @@ def _selection(tmp_path):
              "screen_sha256": pdf_e.digest(screened), "documents": [ledger["kept"][1]]}
 
 
-def test_word_go_precedes_reading_members_and_other_chains_can_proceed(tmp_path, monkeypatch):
-    sources, screened, ledger, selection = _selection(tmp_path)
-    selection.update(scope="published", lead_go="lead", eval_acceptance="eval")
-    ledger.update(scope="published", screen_acceptance={"record": "invented-eval", "recipe_sha256": ledger["recipe_sha256"]})
-    monkeypatch.setattr(pdf_e, "_members", lambda *_: pytest.fail("opened a source"))
-    with pytest.raises(pdf_e_safety.IsolationError, match="explicit Word GO"):
-        list(pdf_e.inputs(selection, sources, "published", ledger, pdf_e.digest(screened), ["word"]))
-    monkeypatch.setattr(pdf_e, "_members", lambda *_: iter(()))
-    assert list(pdf_e.inputs(selection, sources, "published", ledger, pdf_e.digest(screened), ["browser"])) == []
-
-
 def test_chosen_list_cannot_use_a_screened_drop(tmp_path):
     sources, screened, ledger, selection = _selection(tmp_path)
     selection["documents"] = ledger["dropped"][:1]
@@ -137,85 +126,98 @@ def test_chosen_list_cannot_use_a_screened_drop(tmp_path):
         list(pdf_e.inputs(selection, sources, "synthetic", ledger, pdf_e.digest(screened), ["browser"]))
 
 
-@pytest.mark.parametrize("blocked_fetch", [False, True])
-def test_batch_drops_on_one_failed_chain(tmp_path, monkeypatch, blocked_fetch):
-    sources, screened, ledger, selection = _selection(tmp_path)
-    spec = {"scope":"synthetic", "versions":{}}
+def _export_pin(optional=False, scope="synthetic"):
+    chains = dict(pdf_e_export.REQUIRED)
+    if optional:
+        chains[pdf_e_export.OPTIONAL] = pdf_e_export.OPTIONAL_NAME
+    return {"schema": pdf_e_export.PIN_SCHEMA, "scope": scope, "chains": chains, "versions": {},
+            "page_count_chain": "libreoffice", "verification": {"pymupdf": "invented"}}
+
+
+def _run_fixture(tmp_path, monkeypatch, *, optional=False, scope="synthetic"):
+    sources, screened, _, selection = _selection(tmp_path)
+    spec = _export_pin(optional, scope)
     pin, listing = tmp_path/"pin.json", tmp_path/"selection.json"
     pin.write_text(json.dumps(spec))
     listing.write_text(json.dumps(selection))
-    monkeypatch.setattr(pdf_e, "LibreOfficeSandbox", lambda _: None)
-    monkeypatch.setattr(pdf_e, "snapshot", lambda *_: spec)
-    monkeypatch.setattr(pdf_e, "_pdf_check", lambda _: (1, ["Heebo"]))
-    monkeypatch.setattr(pdf_e, "_coverage", lambda *_: {"method":"text_layer"})
-    calls = Counter()
-    def exporter(chain, local, where, *_args, **_kwargs):
-        calls[chain] += 1
-        if chain == "libreoffice":
-            if blocked_fetch:
-                raise pdf_e_safety.FetchAttempt("fetch_attempt")
+    monkeypatch.setattr(pdf_e_export, "snapshot", lambda *_: spec)
+    monkeypatch.setattr(pdf_e_export, "LibreOfficeSandbox", lambda _: None)
+    return (listing, pdf_e.digest(listing), pin, pdf_e.digest(pin), sources, tmp_path/"adapter",
+            tmp_path/"output", screened, pdf_e.digest(screened))
+
+
+@pytest.mark.parametrize(("optional", "failure", "kept", "pages", "optional_passes"), [
+    (False, None, 1, 2, None),
+    (False, "libreoffice", 0, 0, None),
+    (False, "browser", 0, 0, None),
+    (True, "pandoc_latex", 1, 2, 0),
+    (True, None, 1, 2, 1),
+    (True, "browser", 0, 0, 0),
+])
+def test_two_required_chains_and_native_page_count(tmp_path, monkeypatch, optional, failure, kept, pages, optional_passes):
+    args = _run_fixture(tmp_path, monkeypatch, optional=optional)
+    attempted = Counter()
+    page_counts = {"libreoffice": 2, "browser": 4, "pandoc_latex": 6}
+
+    def exporter(chain, local, where, *_args):
+        attempted[chain] += 1
+        if chain == failure:
             raise producers.ProducerError("private diagnostic")
         saved = where/"p.pdf"
         saved.write_bytes(b"test")
         return {"outputs":{"pdf":{"path":"p.pdf", "sha256":pdf_e.digest(saved)}}}, []
-    monkeypatch.setattr(pdf_e, "_export", exporter)
-    out = tmp_path/"output"
-    pdf_e.run(listing, pdf_e.digest(listing), pin, pdf_e.digest(pin), sources, tmp_path/"adapter", out,
-              screened, pdf_e.digest(screened))
-    summary = json.loads((out/"manifest.json").read_text())["summary"]
-    assert summary["kept"] == 0
-    expected = {"word": 1, "libreoffice": 1}
-    if not blocked_fetch:
-        expected["browser"] = 1
-    assert calls == expected
-    reason = "fetch_attempt" if blocked_fetch else "export_failed"
-    assert summary["drops_by_reason"] == {f"libreoffice/{reason}": 1}
 
-
-@pytest.mark.parametrize("blocked", ("outside", "form", None))
-def test_published_word_checks_external_witness_and_cited_results(tmp_path, monkeypatch, blocked):
-    sources, screened, ledger, selection = _selection(tmp_path)
-    ledger.update(scope="published", screen_acceptance={"record": "invented-eval", "recipe_sha256": ledger["recipe_sha256"]})
-    screened.write_text(json.dumps(ledger))
-    selection.update(scope="published", lead_go="lead", eval_acceptance="eval", word_go="owner",
-                     screen_sha256=pdf_e.digest(screened))
-    spec = {"scope": "published", "versions": {}}
-    pin, listing = tmp_path/"pin.json", tmp_path/"published.json"
-    pin.write_text(json.dumps(spec))
-    listing.write_text(json.dumps(selection))
-    monkeypatch.setattr(pdf_e, "snapshot", lambda *_: spec)
-    monkeypatch.setattr(pdf_e, "require_disconnected_word_host", lambda: None)
-    calls = []
-
-    def exporter(*args, **kwargs):
-        calls.append(True)
-        raise producers.ProducerError("synthetic failure")
-
-    def witness(folder, *, published):
-        assert published
-        folder.mkdir()
-        return {"internal": {"cached_ref_preserved": False,
-                             "formtext_preserved": blocked != "form", "hyperlink_preserved": True}}
-
-    def outside(folder, *, published):
-        assert published
-        folder.mkdir()
-        if blocked == "outside":
-            raise pdf_e_safety.IsolationError("read an invented outside-source witness")
-        return {}
-
-    monkeypatch.setattr(pdf_e, "_export", exporter)
-    monkeypatch.setattr(pdf_e, "word_outside_witness", outside)
-    monkeypatch.setattr(pdf_e, "word_field_witness", witness)
-    args = (listing, pdf_e.digest(listing), pin, pdf_e.digest(pin), sources, tmp_path/"adapter",
-            tmp_path/"output", screened, pdf_e.digest(screened), ["word"])
-    if blocked:
-        with pytest.raises(pdf_e_safety.IsolationError):
-            pdf_e.run(*args)
-        assert calls == []
+    monkeypatch.setattr(pdf_e_export, "_export", exporter)
+    monkeypatch.setattr(pdf_e, "_pdf_check", lambda pdf: (page_counts[pdf.parent.name], ["Heebo"]))
+    monkeypatch.setattr(pdf_e, "_coverage", lambda *_: {"method":"text_layer"})
+    pdf_e_export.run(*args)
+    summary = json.loads((args[6]/"manifest.json").read_text())["summary"]
+    expected = {"libreoffice": 1, "browser": 1}
+    if optional:
+        expected["pandoc_latex"] = 1
+        assert summary["optional"]["passed_on_admitted"] == optional_passes
     else:
-        pdf_e.run(*args)
-        assert calls == [True]
+        assert "optional" not in summary
+    assert attempted == expected
+    assert summary["kept"] == kept and summary["pages"] == pages
+    assert summary["page_count_chain"] == "libreoffice"
+    assert summary["disclosure"] == "Word is not among our export chains. Both required chains use LibreOffice to read the source file."
+
+
+def test_word_go_cannot_be_added_to_amendment8_selection(tmp_path, monkeypatch):
+    args = list(_run_fixture(tmp_path, monkeypatch))
+    selection = json.loads(args[0].read_text())
+    selection["word_go"] = "invented approval"
+    args[0].write_text(json.dumps(selection))
+    args[1] = pdf_e.digest(args[0])
+    monkeypatch.setattr(pdf_e, "_members", lambda *_: pytest.fail("read a selected member"))
+    with pytest.raises(ValueError, match="Word is outside"):
+        pdf_e_export.run(*args)
+    with pytest.raises(pdf_e_safety.IsolationError, match="Word is outside"):
+        pdf_e_runtime.word_print(None, None, published=True)
+
+
+def test_published_run_checks_canary_before_reading_a_selection(tmp_path, monkeypatch):
+    args = list(_run_fixture(tmp_path, monkeypatch, scope="published"))
+    args[0] = tmp_path/"selection-must-not-be-read.json"
+    with pytest.raises(pdf_e_safety.IsolationError, match="canary receipt"):
+        pdf_e_export.run(*args)
+
+
+def test_canary_matches_chain_identity_and_included_optional_lane(tmp_path):
+    pin = _export_pin(True, "published")
+    report = {"schema": pdf_e_export.CANARY_SCHEMA, "scope": "synthetic",
+              "chain_identity": pdf_e_export.chain_identity(pin), "accepted": 2, "negative_pdf_checks": 4,
+              "accepted_listener_hits": 0, "accepted_local_marker_hits": 0, "page_count_chain": "libreoffice",
+              "chrome_proxy_denial": True, "positive": {"browser_remote": True, "libreoffice_remote": True},
+              "optional_passed_on_admitted": 2}
+    path = tmp_path/"canary.json"
+    path.write_text(json.dumps(report))
+    pdf_e_export._require_canary(path, pdf_e.digest(path), pin)
+    report["optional_passed_on_admitted"] = 1
+    path.write_text(json.dumps(report))
+    with pytest.raises(pdf_e_safety.IsolationError, match="pinned export chains"):
+        pdf_e_export._require_canary(path, pdf_e.digest(path), pin)
 
 
 def test_published_screen_requires_exact_eval_acceptance_before_members(tmp_path, monkeypatch):
@@ -224,14 +226,3 @@ def test_published_screen_requires_exact_eval_acceptance_before_members(tmp_path
     monkeypatch.setattr(pdf_e, "_members", lambda *_: pytest.fail("screen reached published members"))
     with pytest.raises(ValueError, match="acceptance of this exact screen"):
         pdf_e.screen(spec, pdf_e.digest(spec), tmp_path, tmp_path/"screen.json")
-
-
-def test_word_disconnect_needs_more_than_an_inactive_wifi_link(monkeypatch):
-    loopback = "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST>\n\tinet 127.0.0.1\n"
-    baseline = loopback + "en0: flags=8802<BROADCAST,SIMPLEX,MULTICAST>\n\tstatus: inactive\n"
-    tool = SimpleNamespace(stdout=baseline)
-    monkeypatch.setattr(pdf_e_runtime, "quiet_run", lambda *_: tool)
-    pdf_e_runtime.require_disconnected_word_host()
-    tool.stdout += "utun0: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST>\n"
-    with pytest.raises(pdf_e_safety.IsolationError, match="disconnected Mac"):
-        pdf_e_runtime.require_disconnected_word_host()

@@ -1,6 +1,10 @@
-# PDF-D E · our PDF exports of published documents
+# PDF-D E · our LibreOffice-based PDF exports of published Hebrew documents
 
-E takes a source pool, screens its original DOCX and ODT bytes, and exports the seeded selection through native Word, native LibreOffice, and LibreOffice HTML followed by Chrome print. A document is admitted when all three chains pass. Keep sources, HTML, PDFs, reference data and detailed receipts on the Mac. Findings apply to our exports of published documents. HeOCR's born-digital route was developed using hdocsyngen and D-bench documents from some of the same producers.
+E takes a source pool, screens its original DOCX and ODT bytes, and exports the seeded selection through LibreOffice native PDF and LibreOffice HTML followed by Chrome print. A document is admitted when both required chains pass. Count its pages from the LibreOffice native PDF. Keep sources, intermediates, PDFs, reference data and detailed receipts on the Mac.
+
+Word is not among our export chains. Both required chains use LibreOffice to read the source file.
+
+Use the claim wording “on our LibreOffice-based PDF exports of published Hebrew documents (chains: LibreOffice native PDF and LibreOffice HTML → Chrome print).” The E figure covers the two required chains. If T is below its registered minimum, no claim-bearing part covers Word-made PDFs. HeOCR's born-digital route was developed using hdocsyngen and D-bench documents from some of the same producers.
 
 ## Screen the pool before selection
 
@@ -15,7 +19,7 @@ The screen leaves every source byte in place. For DOCX it reads the package cont
 
 The package screen rejects macros and ActiveX, external relationships apart from ordinary hyperlinks, imported content and loadable embeds, unknown or external fields, active ODF equivalents and stray web, file or UNC addresses. It joins split Word instructions and validates each nested field. The internal allowlist covers page and section counters, cross-references, sequences, contents, notes, form text and ordinary hyperlinks. The ledger pins code, source hashes and the pool. Only its eligible rows enter the seeded selection. Screen stdout carries aggregate counts by reason.
 
-The seeded selection uses schema hdoc_pdf_d_e_inputs.v1, the same scope, an integer seed, screen_sha256, and chosen documents copied from the keep ledger. For a published run, also bind eval_acceptance and lead_go record IDs. A published Word run requires a separate word_go record ID for the owner's explicit consent.
+The seeded selection uses schema hdoc_pdf_d_e_inputs.v1, the same scope, an integer seed, screen_sha256, and chosen documents copied from the keep ledger. For a published run, also bind eval_acceptance and lead_go record IDs. Leave word_go unset. The accepted screen stays in pdf_e.py, pdf_e_safety.py and pdf_e_package.py. The CLI uses pdf_e_export.py for chain pinning and export.
 
 ## Pin and run the chains
 
@@ -26,27 +30,22 @@ The seeded selection uses schema hdoc_pdf_d_e_inputs.v1, the same scope, an inte
       --chain-pin chain-pin.json --chain-pin-sha256 PIN_SHA \
       --source-root /local/source/root --adapter tests/pdf_e_fixture_adapter.py --out receipt
 
-Replace the three SHA placeholders with exact readbacks. Generate a separate published pin using the accepted T adapter before the first chosen export. The pin binds app versions, fonts, code and route controls. Repeat --chain libreoffice and --chain browser to stage those lanes independently while Word is held. A partial run carries chain-level receipts and admits zero E documents.
+Replace the three SHA placeholders with exact readbacks. Before any chosen export, publish a `--scope published` pin using the accepted T adapter. The pin binds app versions, fonts, code and route controls. Supply `--canary-receipt PATH --canary-sha256 SHA` for the successful invented rehearsal on the same pinned chains. The runner checks the pin and the rehearsal before resolving the selection. It runs both required chains on each document unless it stops that document on an outside fetch attempt.
 
 - **LibreOffice** uses a fresh profile with macros, field and link refresh disabled. Both the native PDF and HTML steps run inside a process sandbox that denies IPv4 and IPv6 and allows local Unix IPC. The runner probes both denied families.
 - **Chrome** keeps its built-in sandbox. Its proxy setting points at a local endpoint that never forwards, including for loopback URLs. Resolver, DNS prefetch and QUIC settings deny other normal network paths used by the print session. Chrome's known startup service probes are counted and denied locally. An unexpected proxy request fails the export. The unchanged HTML intermediate must contain static markup, local emitted bitmap assets, and zero remote addresses. A source's ordinary hyperlink can therefore pass preselection and still cause the browser chain to drop it if LibreOffice emits the address.
-- **Word** opens screened files read-only through the native AppleScript PDF save. It leaves account and security settings alone. Published Word requires explicit owner GO and readback of the existing macros-off and external-link-refresh-off settings before opening. The Apple event on this Mac lacks a local/online selector, so the published route also requires a disconnected host and checks the macOS Quartz PDF producer signature after saving. An outside-source witness rejects invented local and loopback INCLUDETEXT files before Word, then runs an admitted passive hyperlink next to the loopback listener. Unexpected admission, an outside token in the PDF, or a listener request stops the run. An internal witness records cached REF behavior and verifies the displayed FORMTEXT and HYPERLINK results, which T still scores. The invented online rehearsal verifies the signature and socket observation; that evidence does not establish the behavior of an online Word export of a chosen file. Each Word receipt records the exact call, observed socket endpoints from ordinary-user lsof, sample count, and whether disconnection was verified. Socket polling can miss brief connections.
-
-Word's network access wasn't blocked; the documents were screened so they can't ask for outside content. Word's own connections to its maker weren't prevented.
-
-Word may recompute page numbers, cross-references and other fields made from the document itself.
-
-The disconnect check itself needs no firewall or administrator access. It succeeds in a loopback-only session with inactive non-loopback interfaces. This Mac currently refuses the check because both physical and virtual network interfaces remain up. An unprivileged disconnected run on this Mac is unverified.
+- **Optional Pandoc → Tectonic** is enabled by `--tectonic-cache PATH` when creating the chain pin. Pandoc reads DOCX or ODT directly, with its sandbox enabled. Both steps run inside the same network-denying process sandbox as LibreOffice. Tectonic uses only the pinned local cache, with shell escape disabled. Receipts pin both executables, the cache and the output dependencies. Pandoc's conversion to LaTeX can omit or rearrange content and change formatting. Report this chain's coverage and performance separately on E documents it passes. Its output and failures leave E admission and page counts unchanged.
 
 ## Acceptance rehearsal and scoring adapter
 
     scratch="$HOME/temp/heocr/downloads/pdf-d-e-acceptance"
     mkdir -p "$scratch"
-    python tests/pdf_e_canaries.py "$scratch/amendment7"
+    python tests/pdf_e_canaries.py "$scratch/amendment8"
+    python tests/pdf_e_canaries.py "$scratch/amendment8-optional" --tectonic-cache /local/tex-cache
     python tests/pdf_e_loading_controls.py "$scratch/local-loading"
 
-The harness creates invented OOXML/ODF files, a loopback listener, and an invented local canary file. It screens the risk fixtures before selection, exports the two clean inputs, and checks zero listener hits and zero canary text in the six clean PDFs. It exercises positive controls with the guard off only on its own invented material and records which controls provoked a fetch. Treat a quiet positive as inconclusive. The local-loading harness uses the absolute, home-relative, and parent-relative forms with the guards on and then in separate, deliberately unguarded invented controls. It records canary loads, quiet runs and failed exports separately. The Word field witness records REF recomputation independently of the outside-source result.
+The harness creates invented OOXML/ODF files, a loopback listener, and an invented local canary file. It screens the risk fixtures before selection, exports the two clean inputs, and checks zero listener hits and zero canary text in the four required PDFs. The optional rehearsal checks both additional PDFs. It exercises positive controls with the guard off only on its own invented material and records which controls provoked a fetch. Treat a quiet positive as inconclusive. The local-loading harness tries absolute, home-relative and parent-relative forms with the guards on, then in separate, deliberately unguarded invented controls. It records canary loads, quiet runs and failed exports separately.
 
 The published adapter comes from the accepted T verifier. It uses the source-only extractor and T's identical 60% check, including the same verification OCR where the text layer fails. Invoke it via Python with --source SOURCE --pdf PDF. It returns one JSON object with eligible_words, matched_words, method (text_layer or verification_ocr), and substituted_fonts. The fixture-only adapter has a simple known-source check. Pin the published adapter and its OCR model, dependencies and settings together.
 
-The runner checks rendered pages, missing-glyph evidence and 1–40 pages, then applies the adapter's word threshold. Per-document files and detailed socket metadata stay local. Stdout carries aggregate counts and stable drop reasons.
+The runner checks rendered pages, missing-glyph evidence and 1–40 pages per export, then applies the adapter's word threshold. Per-document files and detailed network receipts stay local. Stdout carries aggregate counts and stable drop reasons.

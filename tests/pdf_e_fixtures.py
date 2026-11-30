@@ -34,10 +34,12 @@ def office(path: Path, fault=None, url=URL):
         manifest = f'''<manifest:manifest xmlns:manifest="{ODF}manifest:1.0" manifest:version="1.3">
             <manifest:file-entry manifest:full-path="/" manifest:media-type="{ODT_MIMETYPE}"/>
             <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
+            <manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>
             </manifest:manifest>'''
         with ZipFile(path, "w", compression=ZIP_DEFLATED) as z:
             z.writestr("mimetype", ODT_MIMETYPE, compress_type=ZIP_STORED)
             z.writestr("content.xml", content)
+            z.writestr("styles.xml", f'<office:document-styles xmlns:office="{ODF}office:1.0" office:version="1.3"><office:styles/></office:document-styles>')
             z.writestr("META-INF/manifest.xml", manifest)
         return
     tree = Document(doc_id="e-invented", meta=Meta(template="pdf-d-e-invented", look="plain", seed=7, font="Heebo"),
