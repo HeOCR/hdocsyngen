@@ -114,6 +114,29 @@ def cmd_pilot_matrix(a) -> int:
     return 0
 
 
+def cmd_pdf_d_e(a) -> int:
+    from . import pdf_e, pdf_e_export
+    from .pdf_e_safety import IsolationError
+
+    try:
+        if a.phase == "pin":
+            pdf_e_export.pin(a.adapter, a.scope, a.out, a.tectonic_cache)
+        elif a.phase == "screen":
+            pdf_e.screen(a.pool, a.pool_sha256, a.source_root, a.out)
+        else:
+            pdf_e_export.run(a.input_list, a.list_sha256, a.chain_pin, a.chain_pin_sha256,
+                             a.source_root, a.adapter, a.out, a.screen_ledger, a.screen_sha256,
+                             a.canary_receipt, a.canary_sha256)
+    except IsolationError as error:
+        print(f"PDF-D E blocked: {error}", file=sys.stderr)
+        return 1
+    except Exception as error:
+        # Producer or parser diagnostics can include local paths or source text.
+        print(f"PDF-D E aborted ({type(error).__name__})", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_pdf_d_g(a) -> int:
     from .pdf_d import run
     from .pdf_d_faults import FAULTS
@@ -193,6 +216,27 @@ def main(argv: list[str] | None = None) -> int:
     pm.add_argument("--tessdata", type=Path, required=True, help="same directory as TESSDATA_PREFIX")
     pm.add_argument("--limit", type=int, help="only the first N native slots, for timing or smoke tests")
     pm.set_defaults(func=cmd_pilot_matrix)
+    part_e = sub.add_parser("pdf-d-e", help="pin or run the offline PDF-D E chains")
+    steps = part_e.add_subparsers(dest="phase", required=True)
+    pin = steps.add_parser("pin", help="freeze app, options, font and adapter identities")
+    pin.add_argument("--adapter", type=Path, required=True)
+    pin.add_argument("--scope", choices=("synthetic", "published"), required=True)
+    pin.add_argument("--out", type=Path, required=True)
+    pin.add_argument("--tectonic-cache", type=Path, help="include the optional offline Pandoc/LaTeX chain")
+    pin.set_defaults(func=cmd_pdf_d_e)
+    screening = steps.add_parser("screen", help="screen a pinned pool before seeded selection")
+    for name in ("pool", "source-root", "out"):
+        screening.add_argument("--" + name, type=Path, required=True)
+    screening.add_argument("--pool-sha256", required=True)
+    screening.set_defaults(func=cmd_pdf_d_e)
+    part_e_run = steps.add_parser("run", help="run a pinned, screened list with per-chain controls")
+    part_e_run.add_argument("--canary-receipt", type=Path, help="required for a published export")
+    part_e_run.add_argument("--canary-sha256", help="SHA-256 of the invented-file canary receipt")
+    for name in ("input-list", "chain-pin", "screen-ledger", "source-root", "adapter", "out"):
+        part_e_run.add_argument("--" + name, type=Path, required=True)
+    for name in ("list-sha256", "chain-pin-sha256", "screen-sha256"):
+        part_e_run.add_argument("--" + name, required=True)
+    part_e_run.set_defaults(func=cmd_pdf_d_e)
     generated = sub.add_parser("pdf-d-g", help="build a source-verified PDF-D G matrix of invented PDFs")
     generated.add_argument("--seed", type=int, default=29202801)
     generated.add_argument("--count", type=int, default=25)
