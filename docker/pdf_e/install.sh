@@ -13,7 +13,7 @@ test "$actual" = "$expected"
 sha256sum --strict -c SHA256SUMS
 apt-get --no-download --no-install-recommends -y install /vendor/debs/*.deb
 
-for tool in libreoffice chromium python3 pdftotext fc-list; do
+for tool in libreoffice chromium python3 pdfinfo pdftotext pdfimages fc-list; do
     command -v "$tool" >/dev/null
 done
 if [ -f tectonic ]; then

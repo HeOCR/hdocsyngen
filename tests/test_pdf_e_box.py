@@ -10,7 +10,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import pytest
 
 from hdocsyngen import pdf_e_box as box, pdf_e_box_worker as worker
-from pdf_e_box_canaries import CASES, MACRO_MARKER, OBSERVABLES, evaluate, prepare
+from pdf_e_box_canaries import CASES, MACRO_MARKER, OBSERVABLES, collect_closed, evaluate, prepare
+from pdf_e_fixtures import office
 
 
 @pytest.fixture
@@ -124,7 +125,9 @@ def test_untrusted_archive_never_accepts_paths_or_unpinned_bytes(pin):
     payload = b"%PDF-1.7\ninvented test marker"
     receipt = {"schema": "hdoc_e_box_export.v1", "source_sha256": source, "versions": pin.versions,
                "fonts_sha256": pin.fonts_sha256, "chains": {"libreoffice": {"status": "exported",
-                   "sha256": sha256(payload).hexdigest()}, "chromium": {"status": "failed"}}}
+                   "sha256": sha256(payload).hexdigest(), "pages": 1, "text_sha256": "c"*64,
+                   "marks": dict.fromkeys(box.MARK_KEYS, 0)},
+                   "chromium": {"status": "failed"}}}
     for extra in (None, "../invented.pdf", "browser.pdf", "native.pdf"):
         output = BytesIO()
         if extra == "native.pdf":
@@ -162,6 +165,13 @@ def test_worker_executes_all_three_routes_without_a_host_producer(pin, tmp_path,
     steps = []
 
     def call(args, home, timeout, *, capture=False):
+        if args[0] == "/usr/bin/pdfinfo":
+            return b"Creator: invented\nPages:           1\n"
+        if args[0] == "/usr/bin/pdftotext":
+            (home / "extracted.txt").write_bytes(b"invented text\x0c")
+            return b""
+        if args[0] == "/usr/bin/pdfimages":
+            return b"page num type width height\n  1  0 image 17 19 rgb\n"
         tool, = (name for name, path in tools.items() if path == args[0])
         if capture:
             return versions[tool].encode()
@@ -183,6 +193,39 @@ def test_worker_executes_all_three_routes_without_a_host_producer(pin, tmp_path,
     receipt, pdfs = box.decode_export(worker.export(payload, "docx", True), pin, sha256(payload).hexdigest())
     assert steps == ["libreoffice", "libreoffice", "chromium", "pandoc", "tectonic"]
     assert set(receipt["chains"]) == set(pdfs) == set(box.PDFS)
+    assert {row["pages"] for row in receipt["chains"].values()} == {1}
+    assert {row["text_sha256"] for row in receipt["chains"].values()} == {sha256(b"invented text\x0c").hexdigest()}
+    assert {row["marks"]["mac_marks"] for row in receipt["chains"].values()} == {1}
+
+
+@pytest.mark.parametrize("change,status", [(None, "repeatable"), ("pages", "different_pages"),
+                                           ("text_sha256", "different_text"), ("failed", "producer_failed")])
+def test_two_fresh_exports_compare_text_and_pages(tmp_path, monkeypatch, change, status):
+    path = tmp_path / "invented.docx"
+    office(path)
+    source = path.read_bytes()
+    docker = object.__new__(box.LocalDocker)
+    calls = []
+
+    def export(suffix, payload):
+        calls.append((suffix, payload))
+        # PDF bytes can differ because of metadata. Native and browser page counts may also differ from each other.
+        lane = {"status": "exported", "pages": 2, "text_sha256": "f"*64, "sha256": str(len(calls))*64}
+        browser = lane | {"pages": 1}
+        if len(calls) == 2 and change:
+            if change == "failed":
+                browser = {"status": "failed"}
+            else:
+                browser[change] = 3 if change == "pages" else "e"*64
+        return {"chains": {"libreoffice": lane, "chromium": browser}}, {"libreoffice": b"LO", "chromium": b"Chrome"}
+
+    monkeypatch.setattr(docker, "run_fixture", export)
+    report, pdfs = docker.repeat_docx_fixture(source)
+    assert calls == [("docx", source), ("docx", source)]
+    assert report["chains"] == {"libreoffice": "repeatable", "chromium": status}
+    assert report["repeat_passed"] is (change is None)
+    assert report["pages"] == (2 if change is None else None)
+    assert bool(pdfs) is (change is None)
 
 
 def test_canaries_use_invented_payloads_and_need_matching_positive_controls(tmp_path, pin):
@@ -204,3 +247,43 @@ def test_canaries_use_invented_payloads_and_need_matching_positive_controls(tmp_
     closed["network.html"]["listener_hits"] = 1
     with pytest.raises(box.BoxError, match="Closed canary"):
         evaluate(plan, pin.image_id, closed, positive)
+
+
+def test_closed_collection_needs_no_host_pdf_reader_or_docker(tmp_path, pin):
+    folder = tmp_path / "run"
+    plan = prepare(folder, "http://host.docker.internal:39251")
+
+    class FakeClosed:
+        def __init__(self, pin):
+            self.pin = pin
+
+        def run_fixture(self, suffix, payload):
+            routes = {"chromium"} if suffix == "html" else box.REQUIRED
+            row = {"status": "exported", "marks": dict.fromkeys(box.MARK_KEYS, 0)}
+            return {"source_sha256": sha256(payload).hexdigest(), "chains": dict.fromkeys(routes, row)}, {}
+
+    observations = collect_closed(folder, plan, FakeClosed(pin), lambda: 0)
+    assert set(observations) == set(CASES)
+    assert observations["plain.docx"]["required_exports"] == 2
+    assert observations["inside.html"]["required_exports"] == 1
+    assert not evaluate(plan, pin.image_id, observations, {})["passed"]
+
+
+def test_inside_control_is_an_explicit_fixture_only_worker_action(pin, monkeypatch):
+    docker = object.__new__(box.LocalDocker)
+    docker.pin = pin
+    actions = []
+
+    def run(action, suffix, payload, limit):
+        actions.append((action, suffix, payload, limit))
+        return b"invented archive"
+
+    def decode(raw, image, digest, *, html=False):
+        assert raw == b"invented archive" and image == pin and html
+        assert digest == sha256(worker.INSIDE_FIXTURE).hexdigest()
+        return {"source_sha256": digest}, {}
+
+    monkeypatch.setattr(docker, "_run", run)
+    monkeypatch.setattr(box, "decode_export", decode)
+    docker.inside_control()
+    assert actions == [("inside-control", "", worker.INSIDE_FIXTURE, box.MAX_STREAM)]

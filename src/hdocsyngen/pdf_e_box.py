@@ -25,9 +25,11 @@ MAX_SOURCE = 32 * 1024**2
 MAX_PDF = 32 * 1024**2
 MAX_RECEIPT = 16 * 1024
 MAX_STREAM = 3 * MAX_PDF + MAX_RECEIPT + 4096
-WALL_SECONDS = 180
+# Covers all route and inspection subprocess ceilings, including the optional lane.
+WALL_SECONDS = 360
 PDFS = {"libreoffice": "native.pdf", "chromium": "browser.pdf", "pandoc_latex": "pandoc.pdf"}
 REQUIRED = frozenset({"libreoffice", "chromium"})
+MARK_KEYS = frozenset({"mac_marks", "image_marks", "macro_marks"})
 _ID = re.compile(r"[0-9a-f]{64}")
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -64,7 +66,7 @@ class ImagePin:
 def create_args(pin: ImagePin, name: str, action: str, suffix: str = "") -> list[str]:
     if action == "export" and suffix in {"docx", "odt", "html"}:
         task = [action, suffix, "optional" if pin.optional and suffix != "html" else "required"]
-    elif action == "probe" and not suffix:
+    elif action in {"probe", "inside-control"} and not suffix:
         task = [action]
     else:
         raise ValueError("Unknown box action or invented fixture format")
@@ -205,6 +207,40 @@ class LocalDocker:
                           "desktop": self.pin.desktop, "engine": self.pin.engine}
         return receipt, pdfs
 
+    def repeat_docx_fixture(self, payload: bytes) -> tuple[dict, dict[str, bytes]]:
+        """Compare two fresh-box exports of an invented DOCX."""
+        from .pdf_e_measurement_screen import screen_docx
+
+        screen_docx(payload)
+        first, pdfs = self.run_fixture("docx", payload)
+        second, _ = self.run_fixture("docx", payload)
+        comparison = {}
+        for chain, a in first["chains"].items():
+            b = second["chains"][chain]
+            if a["status"] != "exported" or b["status"] != "exported":
+                status = "producer_failed"
+            elif a["pages"] != b["pages"]:
+                status = "different_pages"
+            elif a["text_sha256"] != b["text_sha256"]:
+                status = "different_text"
+            else:
+                status = "repeatable"
+            comparison[chain] = status
+        repeat_passed = all(comparison[chain] == "repeatable" for chain in REQUIRED)
+        receipt = {"schema": "hdoc_e_box_repeat.v1", "repeat_passed": repeat_passed, "chains": comparison,
+                   "pages": first["chains"]["libreoffice"]["pages"] if repeat_passed else None,
+                   "attempts": [first, second]}
+        return receipt, {chain: pdf for chain, pdf in pdfs.items() if repeat_passed and comparison[chain] == "repeatable"}
+
+    def inside_control(self) -> dict:
+        """Expose only the hard-coded invented resource in an otherwise closed box."""
+        from .pdf_e_box_worker import INSIDE_FIXTURE
+
+        digest = sha256(INSIDE_FIXTURE).hexdigest()
+        result = self._run("inside-control", "", INSIDE_FIXTURE, MAX_STREAM)
+        receipt, _ = decode_export(result, self.pin, digest, html=True)
+        return receipt
+
     def probe(self, spec: bytes) -> dict:
         if len(spec) > MAX_RECEIPT:
             raise BoxError("Invalid probe specification size")
@@ -244,7 +280,12 @@ def decode_export(raw: bytes, pin: ImagePin, source_sha256: str, *, html: bool =
                 path = PDFS[chain]
                 payload = archive.read(path)
                 if (not payload.startswith(b"%PDF-")
-                        or info != {"status": "exported", "sha256": sha256(payload).hexdigest()}):
+                        or set(info) != {"status", "sha256", "pages", "text_sha256", "marks"}
+                        or info["status"] != "exported" or info["sha256"] != sha256(payload).hexdigest()
+                        or type(info["pages"]) is not int or not 1 <= info["pages"] <= 40
+                        or not _ID.fullmatch(info["text_sha256"])
+                        or set(info["marks"]) != MARK_KEYS
+                        or any(type(count) is not int or count < 0 for count in info["marks"].values())):
                     raise BoxError("Container output PDF failed its integrity check")
                 pdfs[chain] = payload
             if names != {"receipt.json", *(PDFS[chain] for chain in pdfs)}:

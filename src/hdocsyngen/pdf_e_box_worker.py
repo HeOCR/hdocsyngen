@@ -6,6 +6,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import shutil
 import subprocess
@@ -20,6 +21,10 @@ TOOLS = {"libreoffice": "/usr/bin/libreoffice", "chromium": "/usr/bin/chromium",
          "pandoc": "/usr/bin/pandoc", "tectonic": "/opt/heocr/tectonic"}
 FONT_MANIFEST = Path("/opt/heocr/fonts.sha256")
 TEX_CACHE = Path("/opt/heocr/tectonic-cache")
+MARKERS = {"mac_marks": b"HEOCR_BOX_MAC_INVENTED_6427", "image_marks": b"HEOCR_BOX_IMAGE_INVENTED_9613",
+           "macro_marks": b"HEOCR_BOX_MACRO_INVENTED_8341"}
+INSIDE_PATH = Path("/tmp/heocr-canary-inside.html")
+INSIDE_FIXTURE = f'<!doctype html><p>Invented browser fixture.</p><iframe src="{INSIDE_PATH.as_uri()}"></iframe>'.encode()
 PDF_FILTER = 'pdf:writer_pdf_Export:{"EmbedStandardFonts":{"type":"boolean","value":"true"}}'
 HTML_FILTER = "html:HTML (StarWriter)"
 LO_PROFILE = b'''<?xml version="1.0" encoding="UTF-8"?>
@@ -88,6 +93,21 @@ def _bounded_pdf(path: Path) -> bytes:
     return data
 
 
+def _content_signature(pdf: Path, folder: Path) -> tuple[int, str, dict[str, int]]:
+    info = _call(["/usr/bin/pdfinfo", str(pdf)], folder, 10, capture=True)
+    match = re.search(rb"^Pages:\s+(\d+)[ \t]*$", info, re.MULTILINE)
+    if match is None or not 1 <= int(match[1]) <= 40:
+        raise ValueError("Unverifiable PDF page count")
+    text = folder / "extracted.txt"
+    text.unlink(missing_ok=True)
+    _call(["/usr/bin/pdftotext", "-enc", "UTF-8", "-eol", "unix", str(pdf), str(text)], folder, 10)
+    data = text.read_bytes()
+    marks = {key: data.count(value) for key, value in MARKERS.items()}
+    images = _call(["/usr/bin/pdfimages", "-list", str(pdf)], folder, 10, capture=True)
+    marks["mac_marks"] += len(re.findall(rb"^\s*\d+\s+\d+\s+image\s+17\s+19\s", images, re.MULTILINE))
+    return int(match[1]), sha256(data).hexdigest(), marks
+
+
 def export(payload: bytes, suffix: str, optional: bool) -> bytes:
     if suffix not in {"docx", "odt", "html"} or not payload or len(payload) > MAX_SOURCE:
         raise ValueError("Invalid fixture")
@@ -111,12 +131,15 @@ def export(payload: bytes, suffix: str, optional: bool) -> bytes:
         with ZipFile(stream, "w", compression=ZIP_STORED) as output:
             for chain, name, render in routes:
                 try:
-                    pdf = _bounded_pdf(render())
+                    path = render()
+                    pdf = _bounded_pdf(path)
+                    pages, text_sha256, marks = _content_signature(path, root)
                 except (OSError, ValueError, subprocess.SubprocessError):
                     chains[chain] = {"status": "failed"}
                     continue
                 output.writestr(name, pdf)
-                chains[chain] = {"status": "exported", "sha256": sha256(pdf).hexdigest()}
+                chains[chain] = {"status": "exported", "sha256": sha256(pdf).hexdigest(),
+                                 "pages": pages, "text_sha256": text_sha256, "marks": marks}
             receipt = {"schema": "hdoc_e_box_export.v1", "source_sha256": sha256(payload).hexdigest(),
                        "versions": versions, "fonts_sha256": sha256(FONT_MANIFEST.read_bytes()).hexdigest(),
                        "chains": chains}
@@ -158,6 +181,12 @@ def main(argv: list[str]) -> int:
             result = json.dumps(probe(json.loads(payload)), sort_keys=True).encode()
         elif len(argv) == 3 and argv[0] == "export" and argv[2] in {"optional", "required"}:
             result = export(sys.stdin.buffer.read(MAX_SOURCE + 1), argv[1], argv[2] == "optional")
+        elif argv == ["inside-control"]:
+            if sys.stdin.buffer.read(len(INSIDE_FIXTURE) + 1) != INSIDE_FIXTURE:
+                return 1
+            with INSIDE_PATH.open("xb") as resource:
+                resource.write(b"<!doctype html><p>" + MARKERS["image_marks"] + b"</p>")
+            result = export(INSIDE_FIXTURE, "html", False)
         else:
             return 1
         sys.stdout.buffer.write(result)
