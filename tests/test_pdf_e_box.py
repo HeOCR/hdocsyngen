@@ -361,8 +361,10 @@ def test_canaries_use_invented_payloads_and_need_matching_positive_controls(tmp_
     with pytest.raises(box.BoxError, match="Positive observation"):
         evaluate(plan, pin.image_id, closed, tampered)
     closed["network.html"]["listener_hits"] = 1
-    with pytest.raises(box.BoxError, match="Closed canary"):
-        evaluate(plan, pin.image_id, closed, positive)
+    failed = evaluate(plan, pin.image_id, closed, {})
+    assert not failed["passed"]
+    assert failed["closed_failures"] == {"network.html": ["listener_hits"]}
+    assert "network.html" in failed["inconclusive"]
 
 
 def test_closed_collection_needs_no_host_pdf_reader_or_docker(tmp_path, pin):
@@ -491,6 +493,7 @@ def test_rehearsal_generates_closed_and_opened_observations(pin, monkeypatch, tm
     assert summary["passed"]
     assert {name for guard, name in calls if guard == "closed"} == set(CASES)
     proof = json.loads((root / "probe.json").read_bytes())
+    assert proof["closed_listener_hits"] == 0
     assert proof["opened_listener_hits"] == 2
     assert set(proof["spec"]["no_control_targets"]) == box.NO_CONTROL_TARGETS
     assert proof["closed"]["no_control_unreachable"] == dict.fromkeys(box.NO_CONTROL_TARGETS, True)

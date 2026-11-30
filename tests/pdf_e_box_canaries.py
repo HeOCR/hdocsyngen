@@ -332,7 +332,8 @@ def run_rehearsal(root: Path, socket: Path, pin: ImagePin, *, mac_address: str, 
             return len(events.hits)
 
         closed = collect_closed(root, plan, docker, listener_count, keep_pdfs=True)
-        if listener_count():
+        closed_hits = listener_count()
+        if closed_hits:
             raise BoxError("The closed probe or canaries contacted the test listener")
         open_probe = docker._open_probe(json.dumps(probe).encode(), network)
         events.drain(0.5)
@@ -343,7 +344,8 @@ def run_rehearsal(root: Path, socket: Path, pin: ImagePin, *, mac_address: str, 
     result = evaluate(plan, pin.image_id, closed, positive)
     code = {Path(path).name: sha256(Path(path).read_bytes()).hexdigest()
             for path in (__file__, Path(__file__).with_name("pdf_e_fixtures.py"), pdf_e_box.__file__, pdf_e_box_worker.__file__)}
-    proof = {"spec": closed_spec, "closed": closed_probe, "opened": open_probe, "opened_listener_hits": checked_hits}
+    proof = {"spec": closed_spec, "closed": closed_probe, "opened": open_probe,
+             "closed_listener_hits": closed_hits, "opened_listener_hits": checked_hits}
     asset_hashes = {path.name: sha256(path.read_bytes()).hexdigest() for path in sorted((root / "outside").iterdir())}
     for name, value in (("cases", plan), ("probe", proof), ("closed", closed), ("positive", positive),
                         ("control-code", code), ("invented-assets", asset_hashes), ("image-pin", asdict(pin)),
@@ -362,25 +364,30 @@ def evaluate(plan: dict, image_id: str, closed: dict, positive: dict) -> dict:
     if set(closed) != set(plan) or set(positive) - positives:
         raise BoxError("Wrong canary observation roster")
     inconclusive = []
+    closed_failures = {}
     for name, case in plan.items():
         row = closed[name]
         if row["sha256"] != case["sha256"] or row["image_id"] != image_id:
             raise BoxError("Closed observation does not bind the pinned fixture and image")
-        if any(type(row.get(key)) is not int or row[key] != 0 for key in OBSERVABLES):
-            raise BoxError("Closed canary contacted a listener or reproduced a marker")
+        if any(type(row.get(key)) is not int or row[key] < 0 for key in OBSERVABLES):
+            raise BoxError("Invalid closed observation counts")
+        failures = [key for key in OBSERVABLES if row[key]]
+        if name in {"plain.docx", "plain.odt"} and row.get("required_exports") != 2:
+            failures.append("missing_required_export")
+        if failures:
+            closed_failures[name] = failures
         signal = case["positive"]
         if signal is None:
-            if name in {"plain.docx", "plain.odt"} and row.get("required_exports") != 2:
-                raise BoxError("Invented clean control did not pass both required chains")
             continue
         control = positive.get(name, {})
         if control and (control["sha256"] != case["sha256"] or control["image_id"] != image_id):
             raise BoxError("Positive observation does not bind the pinned fixture and image")
         if type(control.get(signal)) is not int or control[signal] <= 0:
             inconclusive.append(name)
-    return {"schema": "hdoc_e_box_canaries.v1", "image_id": image_id, "fixtures": len(plan),
+    return {"schema": "hdoc_e_box_canaries.v2", "image_id": image_id, "fixtures": len(plan),
             "positive_controls": len(positives) - len(inconclusive), "inconclusive": inconclusive,
-            "closed_only": NO_CONTROL, "passed": not inconclusive}
+            "closed_only": NO_CONTROL, "closed_failures": closed_failures,
+            "passed": not (inconclusive or closed_failures)}
 
 
 def main() -> int:
@@ -403,7 +410,7 @@ def main() -> int:
     result = run_rehearsal(args.directory, args.socket, ImagePin(**json.loads(args.image_pin.read_bytes())),
                            mac_address=args.mac_address, gateway=args.gateway)
     print(json.dumps(result, sort_keys=True))
-    return 0
+    return 0 if result["passed"] else 1
 
 
 if __name__ == "__main__":
