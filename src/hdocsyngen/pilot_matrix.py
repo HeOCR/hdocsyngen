@@ -13,7 +13,7 @@ import tempfile
 
 from . import imagepdf, producers
 from .pdfcheck import read_text_layer
-from .pilot_readback import _counts, _owned_file, _sha
+from .pilot_readback import _counts, _owned_file, _sha, check_saved_sources
 
 _NATIVE = ("word", "lo", "chrome")
 _ROUTES = (
@@ -68,6 +68,8 @@ def _native_pdf(root: Path, entry: dict, row: dict) -> Path:
     for path, key in ((result, "producer_result_sha256"), (tree, "tree_sha256"), (plain, "plain_sha256")):
         if _sha(path) != row[key]:
             raise ValueError(f"Native audit pin failed: {doc_id}/{producer}/{key}")
+    if _json(result)["producers"][producer]["plain"]["outputs"]["pdf"]["sha256"] != row["plain_sha256"]:
+        raise ValueError(f"Native PDF differs from the reservation-checked producer receipt: {doc_id}/{producer}")
     return plain
 
 
@@ -158,6 +160,7 @@ def run(root: Path, native_audit: Path, output: Path, tessdata: Path, limit: int
     if limit is not None and limit < 1:
         raise ValueError("Slot limit must be positive")
 
+    check_saved_sources(root, manifest["docs"], require_result_pin=manifest.get("producer_builds") is not None)
     pins = _pins(tessdata)
     header = {"schema": "hdocsyngen_pilot_matrix.v1", "native_audit_sha256": _sha(native_audit),
               "pilot_manifest_sha256": native["pilot_manifest_sha256"], "tool_versions": pins,

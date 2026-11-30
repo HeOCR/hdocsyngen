@@ -4,12 +4,15 @@ Run a directory of screened `hdoc_tree.v1` files through Word for Mac, LibreOffi
 
 ```sh
 python -m pip install -e ".[pdf,fonts,readback]"
+export HDOCSYNGEN_RESTRICTED_EVAL=/path/to/local/heocr-restricted-eval
 hdocsyngen native-pilot --trees path/to/trees --font-dir path/to/open/fonts --out out/native
 ```
 
 Install Poppler’s `pdftotext` on the run host and allow local AppleScript automation of Word. LibreOffice uses a disposable profile. The Chrome driver uses the installed app or the local binary specified in `HDOCSYNGEN_CHROME`. Chrome loads the exact declared fonts as local data URLs and writes its PDF from the RTL HTML. Word uses the local Quartz export. Each producer verifies its version around export, and the pilot pins versions across the whole batch. Word’s app build is also recorded.
 
 The caller supplies the screened trees and open font files. The audit checks the held-out font registry, each declared file hash and its PostScript face. The output directory contains producer PDFs, the literal page records and a manifest binding each PDF, page record and tree by SHA-256. A failed slot has a failure reason in the manifest and the command exits nonzero.
+
+Before rendering, the pilot checks the exact input tree hashes and every declared `meta.text_sources` entry against the pinned PDF-D reservation. Include `source_sha256` or `source_url` for any source text carried into a tree. Saved-pilot replays also check the bound writer and PDF hashes before writing derivatives.
 
 ## Literal page check
 

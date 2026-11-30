@@ -10,7 +10,7 @@ from pathlib import Path
 from . import layout, pdfcheck
 from .literal_verify import _source_visual, _visual_rows, literal
 from .pilot_filter import PilotFilter
-from .pilot_readback import _owned_file, _pdf_from_receipt, _sha
+from .pilot_readback import _owned_file, _pdf_from_receipt, _sha, check_saved_sources
 from .tree import Table, colour_index, iter_paragraphs, loads, text_of, twin_colours
 
 
@@ -323,6 +323,7 @@ def audit(root: Path, out: Path) -> dict:
     if guard.pins != manifest["protected_projections"]:
         raise ValueError("Pilot projection configuration has changed")
 
+    check_saved_sources(root, manifest["docs"], require_result_pin=True)
     out.mkdir(mode=0o700)
     rows = []
     for item in manifest["docs"]:

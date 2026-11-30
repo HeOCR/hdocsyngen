@@ -1,4 +1,5 @@
 from hashlib import sha256
+import json
 
 import pytest
 
@@ -12,8 +13,10 @@ def test_native_matrix_uses_archive_receipt_hashes(tmp_path):
     result = folder/f"{doc}.result.json"
     tree = folder/f"{doc}.tree.json"
     plain = folder/"word"/f"{doc}.word.pdf"
-    for path in (result, tree, plain):
+    for path in (tree, plain):
         path.write_bytes(path.name.encode())
+    receipt = {"outputs": {"pdf": {"sha256": sha256(plain.read_bytes()).hexdigest()}}}
+    result.write_text(json.dumps({"producers": {"word": {"plain": receipt}}}))
     row = {"doc_id": doc, "producer": "word"}
     for key, path in (("producer_result_sha256", result), ("tree_sha256", tree), ("plain_sha256", plain)):
         row[key] = sha256(path.read_bytes()).hexdigest()
@@ -22,6 +25,9 @@ def test_native_matrix_uses_archive_receipt_hashes(tmp_path):
 
     plain.write_bytes(b"changed synthetic PDF fixture")
     with pytest.raises(ValueError, match="plain_sha256"):
+        _native_pdf(tmp_path, entry, row)
+    row["plain_sha256"] = sha256(plain.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="reservation-checked producer receipt"):
         _native_pdf(tmp_path, entry, row)
 
 
