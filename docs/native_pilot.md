@@ -11,6 +11,8 @@ Install Poppler’s `pdftotext` on the run host and allow local AppleScript auto
 
 The caller supplies the screened trees and open font files. The audit checks the held-out font registry, each declared file hash and its PostScript face. The output directory contains producer PDFs, the literal page records and a manifest binding each PDF, page record and tree by SHA-256. A failed slot has a failure reason in the manifest and the command exits nonzero.
 
+In [required mode](source_check.md), the pilot checks the exact tree hashes and every declared `meta.text_sources` entry before rendering. Include `source_sha256` or `source_url` for source text carried into a tree. Saved-pilot replays require a checked parent manifest and recheck the bound writer and PDF hashes before writing derivatives. Local replays without the check record `"reservation_check": "not run"`.
+
 ## Literal page check
 
 1. PDFium groups glyphs by baseline, sorts each row by physical position and compares it with the corresponding source block in visual order. The ground truth has logical text, its source block ID and the PDF line bounding box. Whitespace is ignored in the literal comparison.

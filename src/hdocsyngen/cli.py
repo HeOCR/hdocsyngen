@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import __version__
 from .gold import gold
+from .input_reservation import FIELD, NOT_RUN
 from .templates import TEMPLATES, build
 from .textpool import TextPool
 from .tree import dumps, loads, validate
@@ -24,9 +25,11 @@ def cmd_build(a) -> int:
     pool = TextPool.load(a.pool, a.require_licence)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    manifest_path = out / "manifest.json"
     manifest = {"schema": "hdocsyngen_build.v0", "hdocsyngen": __version__, "template": a.template,
                 "require_licence": a.require_licence,
-                "pool_sha256": hashlib.sha256(Path(a.pool).read_bytes()).hexdigest(), "docs": []}
+                "pool_sha256": pool.sha256, FIELD: NOT_RUN, "docs": []}
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
     for i in range(a.count):
         seed = a.seed + i
         doc_id = f"{a.template}-{seed}"
@@ -48,7 +51,8 @@ def cmd_build(a) -> int:
             (out / name).write_bytes(b)
         manifest["docs"].append({"doc_id": doc_id, "seed": seed,
                                  "files": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}})
-    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
+    manifest[FIELD] = pool.reservation_check
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
     print(f"{a.count} documents in {out}")
     return 0
 

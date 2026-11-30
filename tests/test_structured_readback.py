@@ -54,7 +54,7 @@ def test_reader_inventory_and_reversed_ltr_fail_separately():
         _readers(backwards)
 
 
-def test_native_pilot_keeps_exact_source_bytes_and_declared_font(tmp_path):
+def test_native_pilot_keeps_exact_source_bytes_and_declared_font(tmp_path, reservation_checkout):
     from hdocsyngen.fonts import FontFile, Registry
     from hdocsyngen.pilot import run_doc
     from hdocsyngen.tree import Document, Meta, Paragraph, Run, dumps
@@ -70,6 +70,7 @@ def test_native_pilot_keeps_exact_source_bytes_and_declared_font(tmp_path):
     result = run_doc("report", 1, None, fonts, tmp_path, {}, False, False,
                      source=tree, source_bytes=raw)
     assert result["font"] == "Alef"
+    assert result["reservation_check"] == "checked"
     assert (tmp_path / "fixture-1" / "fixture-1.tree.json").read_bytes() == raw
 
 

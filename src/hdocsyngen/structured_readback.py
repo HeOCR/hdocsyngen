@@ -5,7 +5,7 @@ from collections import defaultdict
 import json
 from pathlib import Path
 
-from . import form_export, pilot_readback, table_export
+from . import form_export, input_reservation, pilot_readback, table_export
 from .gold import gold as tree_gold
 from .pilot_lines import physical_lines
 from .pilot_readback import _owned_file, _pdf_from_receipt, _sha
@@ -149,6 +149,7 @@ def run(root: Path, output: Path) -> dict:
                        sidecar=name, sidecar_sha256=_sha(sidecar))
     result = {
         "schema": "hdocsyngen.native_structure_audit.v1",
+        input_reservation.FIELD: readback[input_reservation.FIELD],
         "pilot_manifest_sha256": _sha(manifest_path),
         "reader_versions": readback["reader_versions"], "producer_builds": builds,
         "rows": rows, "expected_slots": len(rows),

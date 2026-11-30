@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import subprocess
 
+from . import input_reservation
 from .pdfcheck import read_text_layer
 from .tree import loads
 
@@ -24,6 +25,34 @@ def _owned_file(root: Path, name: str) -> Path:
     if not path.is_relative_to(root) or not path.is_file():
         raise ValueError(f"Missing or out-of-scope pilot file: {Path(name).name}")
     return path
+
+
+def check_saved_sources(root: Path, manifest: dict, *, require_result_pin: bool = False) -> tuple[list, str]:
+    """Recheck saved pilot source provenance and file pins before derivative builds."""
+    sources, identities = [], []
+    for entry in manifest["docs"]:
+        doc_id = entry["doc_id"]
+        result_path = _owned_file(root, entry["result"])
+        result_bytes = result_path.read_bytes()
+        result_sha = sha256(result_bytes).hexdigest()
+        if (require_result_pin or "result_sha256" in entry) and entry.get("result_sha256") != result_sha:
+            raise ValueError(f"Result record differs from the pilot manifest: {doc_id}")
+        result = json.loads(result_bytes)
+        raw = _owned_file(result_path.parent, f"{doc_id}.tree.json").read_bytes()
+        tree_sha = sha256(raw).hexdigest()
+        if result["sources"].get("tree.json") != tree_sha:
+            raise ValueError(f"Source tree differs from the producer result: {doc_id}")
+        tree = loads(raw.decode("utf-8"))
+        identities.extend(input_reservation.tree_identities(raw, tree.meta.text_sources))
+        identities.append(result["sources"])
+        for route in result["producers"].values():
+            for kind in ("plain", "twin"):
+                if kind in route:
+                    identities.append(route[kind]["outputs"])
+        sources.append((doc_id, result_path, result, result_sha, tree, tree_sha))
+    if input_reservation.required():
+        input_reservation.require_checked(manifest.get(input_reservation.FIELD))
+    return sources, input_reservation.check(identities)
 
 
 def _pdf_from_receipt(root: Path, receipt: dict, expected_version: str, *,
@@ -90,25 +119,13 @@ def run(root: Path) -> dict:
     entries = manifest["docs"]
     if len({entry["doc_id"] for entry in entries}) != len(entries):
         raise ValueError("Duplicate document IDs in pilot manifest")
+    sources, reservation_check = check_saved_sources(root, manifest, require_result_pin=builds is not None)
 
     poppler = subprocess.run(["pdftotext", "-v"], check=True, capture_output=True, text=True, timeout=30)
     import pypdfium2 as pdfium
 
     rows = []
-    for entry in entries:
-        doc_id = entry["doc_id"]
-        result_path = _owned_file(root, entry["result"])
-        result_bytes = result_path.read_bytes()
-        result_sha = sha256(result_bytes).hexdigest()
-        if (builds is not None or "result_sha256" in entry) and entry.get("result_sha256") != result_sha:
-            raise ValueError(f"Result record differs from the pilot manifest: {doc_id}")
-        result = json.loads(result_bytes)
-        tree_path = _owned_file(result_path.parent, f"{doc_id}.tree.json")
-        tree_bytes = tree_path.read_bytes()
-        tree_sha = sha256(tree_bytes).hexdigest()
-        if result["sources"].get("tree.json") != tree_sha:
-            raise ValueError(f"Source tree differs from the producer result: {doc_id}")
-        tree = loads(tree_bytes.decode("utf-8"))
+    for doc_id, result_path, result, result_sha, tree, tree_sha in sources:
         if doc_id != result["doc_id"] or doc_id != tree.doc_id or set(result["producers"]) != set(versions):
             raise ValueError(f"Tree, producer roster, or result identity differs: {doc_id}")
         for producer, pinned_version in versions.items():
@@ -147,6 +164,7 @@ def run(root: Path) -> dict:
             rows.append(row)
     return {
         "schema": "hdocsyngen_pilot_readback.v1",
+        input_reservation.FIELD: reservation_check,
         "pilot_manifest_sha256": _sha(manifest_path),
         "producer_versions": versions,
         "reader_versions": {

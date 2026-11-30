@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 
-from . import producers
+from . import input_reservation, producers
 from .fonts import EXCLUSION_PATH, Registry
 from .literal_verify import declared_glyphs, literal, reader_versions, source_pages, verify_pdf
 from .page_verify import body_columns, verify_page
@@ -35,13 +35,14 @@ def run(tree_root: Path, font_dirs: list[Path], output: Path, layout_plan: Path 
     tree_paths = sorted(tree_root.glob("*.json"))
     if not tree_paths:
         raise ValueError("No source tree JSON files found")
+    sources = [(raw, loads(raw.decode("utf-8"))) for raw in (path.read_bytes() for path in tree_paths)]
+    reservation_check = input_reservation.check(identity for raw, doc in sources
+                                                for identity in input_reservation.tree_identities(raw, doc.meta.text_sources))
     plan = json.loads(layout_plan.read_bytes()) if layout_plan else None
     registry = Registry.scan(font_dirs)
     trees = []
     seen = set()
-    for path in tree_paths:
-        source = path.read_bytes()
-        tree = loads(source.decode("utf-8"))
+    for source, tree in sources:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", tree.doc_id) or tree.doc_id in seen:
             raise ValueError("Unsafe or duplicate document ID")
         seen.add(tree.doc_id)
@@ -122,6 +123,7 @@ def run(tree_root: Path, font_dirs: list[Path], output: Path, layout_plan: Path 
         raise producers.VersionChanged("Native producer version changed during the pilot")
     result = {
         "schema": "hdocsyngen.native_pilot.v1",
+        input_reservation.FIELD: reservation_check,
         "font_exclusions_sha256": _sha(EXCLUSION_PATH),
         "producer_versions": versions,
         "reader_versions": readers,

@@ -22,6 +22,7 @@ from pathlib import Path
 from . import __version__
 from . import fonts as F
 from . import imagepdf as I
+from . import input_reservation
 from . import pdfcheck as C
 from . import producers as P
 from .gold import gold
@@ -128,15 +129,22 @@ def run_doc(template: str, seed: int, pool: TextPool, reg: F.Registry, out: Path
             source_bytes: bytes | None = None) -> dict:
     doc = source if source is not None else build(template, f"{template}-{seed}", seed, pool)
     doc_id = doc.doc_id
-    d = out / doc_id
-    d.mkdir(parents=True, exist_ok=True)
+    if source is not None:
+        raw = source_bytes if source_bytes is not None else dumps(doc).encode("utf-8")
+        if source_bytes is not None and loads(raw.decode("utf-8")) != doc:
+            raise ValueError("Pinned source bytes and input tree differ")
+        reservation_check = input_reservation.check(input_reservation.tree_identities(raw, doc.meta.text_sources))
+    else:
+        if source_bytes is not None:
+            raise ValueError("Pinned source bytes require the input tree")
+        reservation_check = pool.reservation_check
+        if input_reservation.required():
+            input_reservation.require_checked(reservation_check)
     if source_bytes is None:
         font_files = F.fit_font(doc, reg, random.Random(seed))
         tj = dumps(doc)
     else:
         tj = source_bytes.decode("utf-8")
-        if source is None or loads(tj) != doc:
-            raise ValueError("Pinned source bytes and input tree differ")
         font_files = reg.manifest(doc.meta.font)
         if (doc.meta.font in F.HELD_OUT_FAMILIES
                 or any(face["sha256"] in F.HELD_OUT_SHA256 for face in font_files)):
@@ -146,6 +154,8 @@ def run_doc(template: str, seed: int, pool: TextPool, reg: F.Registry, out: Path
     problems = validate(doc)
     if problems:
         return {"doc_id": doc_id, "error": f"invalid tree: {problems[:3]}"}
+    d = out / doc_id
+    d.mkdir(parents=True, exist_ok=True)
     allowed = reg.postscript_names(doc.meta.font)
     gold_doc = gold(doc, tj)
     files = {"tree.json": tj.encode(), "gold.json": json.dumps(gold_doc, ensure_ascii=False, indent=1).encode(),
@@ -155,6 +165,7 @@ def run_doc(template: str, seed: int, pool: TextPool, reg: F.Registry, out: Path
     for name, b in files.items():
         (d / f"{doc_id}.{name}").write_bytes(b)
     rec = {"doc_id": doc_id, "template": template, "seed": seed, "font": doc.meta.font, "font_files": font_files,
+           input_reservation.FIELD: reservation_check,
            "sources": {n: _sha(b) for n, b in files.items()}, "docx_self_check": verify_docx(doc, files["docx"]),
            "producers": {}}
     plain_docx, twin_docx = d / f"{doc_id}.docx", d / f"{doc_id}.twin.docx"
@@ -229,15 +240,12 @@ def run_doc(template: str, seed: int, pool: TextPool, reg: F.Registry, out: Path
 
 
 def run(spec: dict, out: Path) -> dict:
+    pool = TextPool.load(spec["pool"], spec.get("require_licence"), expected_sha256=spec.get("pool_sha256"))
     if not shutil.which("pdftotext") or any(find_spec(module) is None for module in ("pymupdf", "bidi")):
         raise RuntimeError("pilot text read-back needs pdftotext (Poppler) and the readback extra")
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
         raise ValueError("Use an empty output directory for the producer pilot")
-    pool_sha = _sha(Path(spec["pool"]).read_bytes())
-    if spec.get("pool_sha256") and spec["pool_sha256"] != pool_sha:
-        raise ValueError(f"pool sha256 {pool_sha} is not the pinned {spec['pool_sha256']}")
-    pool = TextPool.load(spec["pool"], spec.get("require_licence"))
     filtering = spec.get("protected_projections")
     if filtering is not None and spec.get("intended_split") != "train":
         raise ValueError("Protected-projection pilot runs require an explicit TRAIN split")
@@ -249,7 +257,8 @@ def run(spec: dict, out: Path) -> dict:
     pins = {prod: P.version_snapshot(prod) for prod in producers}
     versions0 = {prod: pins[prod]["version"] if prod in pins else None for prod in ("word", "lo", "chrome")}
     manifest = {"schema": "hdocsyngen_pilot.v0", "hdocsyngen": __version__, "spec": spec,
-                "pool_sha256": pool_sha, "versions": versions0, "producer_builds": pins,
+                input_reservation.FIELD: input_reservation.NOT_RUN,
+                "pool_sha256": pool.sha256, "versions": versions0, "producer_builds": pins,
                 "fonts": [{"family": f.family, "file": Path(f.path).name, "postscript": f.postscript,
                            "sha256": f.sha256, "licence": F.OPEN_FAMILIES[f.family]} for f in reg.files],
                 "docs": []}
@@ -279,6 +288,7 @@ def run(spec: dict, out: Path) -> dict:
     manifest["versions_after"] = {prod: final_pins[prod]["version"] if prod in final_pins else None
                                   for prod in versions0}
     manifest["producer_builds_after"] = final_pins
+    manifest[input_reservation.FIELD] = pool.reservation_check
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
     return manifest
 

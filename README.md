@@ -38,8 +38,8 @@ not reach it on every page: a renderer calls `hdocsyngen.page_fill.fit_page`, wh
 templates do not have this yet.
 
 **Text:**
-- The pool is a JSONL file, `{"id", "text", "licence", "source"}`, chosen and decontaminated by the caller.
-- Every document records the pool entries it used and their licences.
-- The tests use invented sentences only (`tests/data/invented_pool.jsonl`).
+- The pool is JSONL with `id`, `text`, `licence`, and `source` on each row. Supply the original file SHA-256 (`source_sha256`) or HTTP(S) address (`source_url`) for each entry used in a checked build. Both are checked when present. A literal file hash or address in `source` also works. Generated trees retain the provenance of the entries they use.
+- Local builds can run without the private matcher. They mark their output `"reservation_check": "not run"`. Official builds and publication must follow the [source-check workflow](docs/source_check.md).
+- Keep original source identities when repacking text into a pool or tree. The normal protected-text and lineage checks still apply to copied text, derivatives, and other reservations.
 
 **Licence:** the code is Apache-2.0. Generated output is CC0 only where all of its inputs are CC0.

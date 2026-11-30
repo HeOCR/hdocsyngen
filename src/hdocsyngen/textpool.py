@@ -1,7 +1,7 @@
 """The prose pool: a JSONL file, one {"id", "text", "licence", "source"} per line, logical order.
 
-The pool is chosen and decontaminated by the caller (eval's CLEAN check against reservations, dev and test units
-removed, design note §3.1). This module only cuts it into sentences and records which entries a document used.
+This loader checks PDF-D source identities before exposing any sentences. The caller still decontaminates the
+pool against protected text and other reservations (design note §3.1).
 """
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ import random
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
+
+from . import input_reservation
 
 _SENT = re.compile(r"(?<=[.!?:;])\s+")
 _HEBREW = re.compile(r"[֐-׿]")
@@ -28,14 +31,25 @@ class TextPool:
     sentences: list[Sentence]
     licences: dict[str, tuple[str, str]]          # entry id -> (licence, source)
     used: dict[str, None] = field(default_factory=dict)   # insertion-ordered set
+    identities: dict[str, dict[str, str]] = field(default_factory=dict)
+    sha256: str | None = None
+    reservation_check: str = input_reservation.NOT_RUN
 
     @classmethod
-    def load(cls, path: str | Path, require_licence: str | None = None) -> "TextPool":
+    def load(cls, path: str | Path, require_licence: str | None = None,
+             *, expected_sha256: str | None = None) -> "TextPool":
+        raw = Path(path).read_bytes()
+        digest = sha256(raw).hexdigest()
+        if expected_sha256 and digest != expected_sha256:
+            raise ValueError(f"pool sha256 {digest} is not the pinned {expected_sha256}")
+        entries = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
+        if len({entry["id"] for entry in entries}) != len(entries):
+            raise ValueError("Duplicate text-pool entry id")
+        identities = {entry["id"]: input_reservation.source_identity(entry) for entry in entries}
+        status = input_reservation.check(identities.values())
+
         sentences, licences = [], {}
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            e = json.loads(line)
+        for e in entries:
             if require_licence and e["licence"] != require_licence:
                 continue
             licences[e["id"]] = (e["licence"], e.get("source", ""))
@@ -45,7 +59,7 @@ class TextPool:
                     sentences.append(Sentence(e["id"], s, len(s.split())))
         if not sentences:
             raise ValueError(f"{path}: no Hebrew sentences" + (f" with licence {require_licence}" if require_licence else ""))
-        return cls(sentences, licences)
+        return cls(sentences, licences, identities=identities, sha256=digest, reservation_check=status)
 
     def _mark(self, s: Sentence) -> str:
         self.used[s.entry] = None
@@ -68,4 +82,5 @@ class TextPool:
         return " ".join(words[start:start + n]).rstrip(".,:;!?\"'")
 
     def sources(self) -> list[dict]:
-        return [{"id": i, "licence": self.licences[i][0], "source": self.licences[i][1]} for i in self.used]
+        return [{"id": i, "licence": self.licences[i][0], "source": self.licences[i][1],
+                 **self.identities.get(i, {})} for i in self.used]
