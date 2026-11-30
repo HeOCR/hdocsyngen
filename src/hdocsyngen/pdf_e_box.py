@@ -23,7 +23,8 @@ from zipfile import BadZipFile, ZIP_STORED, ZipFile
 USER = "65532:65532"
 TMPFS = "rw,nosuid,nodev,noexec,size=384m,mode=1777"
 MEMORY = 1536 * 1024**2
-PIDS = 128
+# The cgroup counts Chromium's threads as well as processes.
+PIDS = 256
 CPU = 1_000_000_000
 MAX_SOURCE = 32 * 1024**2
 MAX_PDF = 32 * 1024**2
@@ -414,8 +415,10 @@ def validate_probe(record: dict, spec: dict, *, opened: bool = False) -> dict:
             or any(result is not True for result in no_control.values())):
         raise BoxError("Closed-only isolation probe failed")
     interfaces = record.get("interfaces", [])
-    interface_ok = ("lo" in interfaces and len(interfaces) > 1) if opened else interfaces == ["lo"]
-    if (record.get("schema") != "hdoc_e_box_probe.v1" or not interface_ok
+    up_interfaces = record.get("up_interfaces", [])
+    interface_ok = ("lo" in up_interfaces and len(up_interfaces) > 1) if opened else up_interfaces == ["lo"]
+    if (record.get("schema") != "hdoc_e_box_probe.v2" or not interface_ok
+            or not set(up_interfaces) <= set(interfaces)
             or record.get("cap_eff") != 0 or record.get("no_new_privs") != 1 or record.get("seccomp") != 2
             or record.get("root_write_denied") is not True
             or record.get("host_paths_absent") != [True] * len(spec["host_paths"])

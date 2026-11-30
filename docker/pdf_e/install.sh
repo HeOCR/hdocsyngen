@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 022
 export LC_ALL=C
 printf '%s\n' "$1" | grep -Eq '^[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}$'
 printf '%s\n' "$2" | grep -Eq '^[0-9a-f]{64}$'

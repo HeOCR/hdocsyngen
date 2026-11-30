@@ -79,7 +79,7 @@ def test_real_constructor_checks_local_socket_without_docker(pin, monkeypatch):
 @pytest.mark.parametrize("group,key,value", [
     ("HostConfig", "NetworkMode", "bridge"), ("HostConfig", "ReadonlyRootfs", False),
     ("HostConfig", "CapAdd", ["SYS_ADMIN"]), ("HostConfig", "Binds", ["/invented:/somewhere"]),
-    ("HostConfig", "Devices", [{}]), ("HostConfig", "MemorySwap", 0),
+    ("HostConfig", "Devices", [{}]), ("HostConfig", "MemorySwap", 0), ("HostConfig", "PidsLimit", 0),
     ("HostConfig", "SecurityOpt", ["seccomp=unconfined"]), ("HostConfig", "PidMode", "host"),
     ("Config", "User", "0"), ("Config", "Env", ["INVENTED_HOST_VALUE=1"]),
     ("Config", "AttachStderr", True),
@@ -137,12 +137,14 @@ def test_stream_bounds_bytes_and_time_without_docker(monkeypatch):
         docker._stream("invented", b"sample", 10)
 
 
-@pytest.mark.parametrize("key,value", [("interfaces", ["eth0", "lo"]), ("cap_eff", 1), ("no_new_privs", 0),
+@pytest.mark.parametrize("key,value", [("up_interfaces", ["eth0", "lo"]), ("interfaces", ["gre0"]),
+                                        ("cap_eff", 1), ("no_new_privs", 0),
                                         ("seccomp", 0), ("root_write_denied", False), ("unreachable", [False]),
                                         ("host_paths_absent", [False])])
 def test_probe_needs_inside_box_isolation_evidence(key, value):
     spec = {"host_paths": ["/invented"], "targets": [["host.docker.internal", 39251]]}
-    record = {"schema": "hdoc_e_box_probe.v1", "interfaces": ["lo"], "cap_eff": 0, "no_new_privs": 1,
+    record = {"schema": "hdoc_e_box_probe.v2", "interfaces": ["gre0", "lo"], "up_interfaces": ["lo"],
+              "cap_eff": 0, "no_new_privs": 1,
               "seccomp": 2, "root_write_denied": True, "unreachable": [True], "host_paths_absent": [True]}
     assert box.validate_probe(record, spec) == record
     with pytest.raises(box.BoxError, match="isolation probe"):
@@ -152,7 +154,8 @@ def test_probe_needs_inside_box_isolation_evidence(key, value):
 @pytest.mark.parametrize("result", [{}, {"gateway": False}, {"gateway": 1}])
 def test_probe_requires_every_closed_only_result_to_be_true(result):
     spec = {"host_paths": [], "targets": [], "no_control_targets": {"gateway": ["192.0.2.1", 8765]}}
-    record = {"schema": "hdoc_e_box_probe.v1", "interfaces": ["lo"], "cap_eff": 0, "no_new_privs": 1,
+    record = {"schema": "hdoc_e_box_probe.v2", "interfaces": ["lo"], "up_interfaces": ["lo"],
+              "cap_eff": 0, "no_new_privs": 1,
               "seccomp": 2, "root_write_denied": True, "unreachable": [], "host_paths_absent": []}
     assert box.validate_probe(record | {"no_control_unreachable": {"gateway": True}}, spec)
     with pytest.raises(box.BoxError, match="Closed-only isolation probe"):

@@ -31,6 +31,7 @@ INSIDE_FIXTURE = f'<!doctype html><p>Invented browser fixture.</p><iframe src="{
 CONTROL_ROOT = Path("/tmp/heocr-e-controls")
 CONTROL_FILES = frozenset({"local.txt", "local.html", "local.png", "local.odt"})
 CONTROL_PORT = 8765
+IFF_UP = 0x1
 PDF_FILTER = 'pdf:writer_pdf_Export:{"EmbedStandardFonts":{"type":"boolean","value":"true"}}'
 HTML_FILTER = "html:HTML (StarWriter)"
 LO_PROFILE = b'''<?xml version="1.0" encoding="UTF-8"?>
@@ -190,7 +191,10 @@ def probe(spec: dict) -> dict:
         root_write_denied = exc.errno == errno.EROFS
     else:
         root_write_denied = False
-    return {"schema": "hdoc_e_box_probe.v1", "interfaces": sorted(name for _, name in socket.if_nameindex()),
+    interfaces = sorted(name for _, name in socket.if_nameindex())
+    up_interfaces = [name for name in interfaces
+                     if int((Path("/sys/class/net") / name / "flags").read_text(), 16) & IFF_UP]
+    return {"schema": "hdoc_e_box_probe.v2", "interfaces": interfaces, "up_interfaces": up_interfaces,
             "cap_eff": int(status["CapEff"], 16), "no_new_privs": int(status["NoNewPrivs"]),
             "seccomp": int(status["Seccomp"]), "root_write_denied": root_write_denied,
             "host_paths_absent": [not os.path.lexists(path) for path in spec["host_paths"]],
