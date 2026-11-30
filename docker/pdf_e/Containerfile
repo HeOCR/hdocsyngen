@@ -3,8 +3,8 @@ FROM ${BASE_IMAGE}
 ARG BASE_IMAGE
 ARG BUNDLE_SHA256
 
-COPY src/hdocsyngen/pdf_e_box_worker.py /opt/heocr/box_worker.py
-COPY docker/pdf_e/install.sh /opt/heocr/install.sh
+COPY --chmod=644 src/hdocsyngen/pdf_e_box_worker.py /opt/heocr/box_worker.py
+COPY --chmod=644 docker/pdf_e/install.sh /opt/heocr/install.sh
 RUN --network=none --mount=type=bind,source=vendor,target=/vendor,readonly \
     /bin/sh /opt/heocr/install.sh "$BASE_IMAGE" "$BUNDLE_SHA256"
 
