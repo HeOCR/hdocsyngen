@@ -1,8 +1,11 @@
 """Local container transport for invented PDF-D E rehearsals."""
 
+from base64 import b64encode
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -10,6 +13,7 @@ import re
 import selectors
 import stat
 import subprocess
+import sys
 from tempfile import TemporaryFile
 from time import monotonic
 from uuid import uuid4
@@ -30,8 +34,11 @@ WALL_SECONDS = 360
 PDFS = {"libreoffice": "native.pdf", "chromium": "browser.pdf", "pandoc_latex": "pandoc.pdf"}
 REQUIRED = frozenset({"libreoffice", "chromium"})
 MARK_KEYS = frozenset({"mac_marks", "image_marks", "macro_marks"})
+HOST_PATHS = ("/Users", "/host_mnt", "/run/desktop", "/var/run/docker.sock", "/run/docker.sock")
+CONTROL_PORT = 8765
 _ID = re.compile(r"[0-9a-f]{64}")
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+_TEST_NETWORK = re.compile(r"heocr-e-test-[0-9a-f]{32}")
 
 
 class BoxError(RuntimeError):
@@ -63,15 +70,56 @@ class ImagePin:
         return "tectonic" in self.versions
 
 
-def create_args(pin: ImagePin, name: str, action: str, suffix: str = "") -> list[str]:
+class _ListenerEvents:
+    def __init__(self, stream):
+        self.stream = stream
+        self.buffer = b""
+        self.address = None
+        self.hits = []
+
+    def drain(self, timeout: float) -> None:
+        deadline = monotonic() + timeout
+        with selectors.DefaultSelector() as ready:
+            ready.register(self.stream, selectors.EVENT_READ)
+            while True:
+                while b"\n" in self.buffer:
+                    line, self.buffer = self.buffer.split(b"\n", 1)
+                    event = json.loads(line)
+                    if set(event) == {"ready"} and self.address is None:
+                        address = IPv4Address(event["ready"])
+                        if address.is_loopback or address.is_unspecified or not address.is_private:
+                            raise BoxError("Invented listener reported an invalid bridge IP")
+                        self.address = str(address)
+                        return
+                    if (set(event) != {"hit"} or self.address is None or len(self.hits) >= 1024
+                            or not isinstance(event["hit"], str) or len(event["hit"]) > 256):
+                        raise BoxError("Invented listener emitted an invalid event")
+                    self.hits.append(event["hit"])
+                if len(self.buffer) > 4096:
+                    raise BoxError("Invented listener event exceeds its limit")
+                if not ready.select(max(0, deadline - monotonic())):
+                    return
+                block = os.read(self.stream.fileno(), 4096)
+                if not block:
+                    raise BoxError("Invented listener ended early")
+                self.buffer += block
+
+
+def create_args(pin: ImagePin, name: str, action: str, suffix: str = "", *, network: str = "none") -> list[str]:
+    if network != "none" and (not _TEST_NETWORK.fullmatch(network) or action not in {"probe", "export", "listener"}):
+        raise ValueError("Only the invented bridge may be opened, with other guards closed")
+    if action == "listener" and network == "none":
+        raise ValueError("The listener belongs on the invented bridge")
     if action == "export" and suffix in {"docx", "odt", "html"}:
         task = [action, suffix, "optional" if pin.optional and suffix != "html" else "required"]
-    elif action in {"probe", "inside-control"} and not suffix:
+    elif action in {"probe", "listener", "inside-control"} and not suffix:
         task = [action]
+    elif action == "fixture-control" and suffix in {"docx", "odt", "html"}:
+        task = [action, suffix, "optional" if pin.optional and suffix != "html" else "required"]
     else:
         raise ValueError("Unknown box action or invented fixture format")
     return ["create", "--name", name, "--rm", "--pull", "never", "--platform", pin.platform,
-            "--network", "none", "--read-only", "--tmpfs", f"/tmp:{TMPFS}",
+            "--network", network, "--runtime", "runc", "--read-only", "--tmpfs", f"/tmp:{TMPFS}",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
             "--user", USER, "--ipc", "private", "--cgroupns", "private",
             "--memory", str(MEMORY), "--memory-swap", str(MEMORY), "--cpus", "1",
@@ -82,22 +130,24 @@ def create_args(pin: ImagePin, name: str, action: str, suffix: str = "") -> list
             "-I", "-B", "/opt/heocr/box_worker.py", *task]
 
 
-def verify_created(record: dict, ident: str, pin: ImagePin, env: list[str], command: list[str]) -> None:
+def verify_created(record: dict, ident: str, pin: ImagePin, env: list[str], command: list[str],
+                   *, network: str = "none") -> None:
     """Verify the daemon's created-container state before attaching or starting it."""
     host, config = record["HostConfig"], record["Config"]
     pins = {
-        "NetworkMode": "none", "ReadonlyRootfs": True, "CapDrop": ["ALL"],
+        "NetworkMode": network, "ReadonlyRootfs": True, "CapDrop": ["ALL"],
         "SecurityOpt": ["no-new-privileges:true"], "Privileged": False,
         "IpcMode": "private", "CgroupnsMode": "private", "PidMode": "",
         "UTSMode": "", "UsernsMode": "", "PublishAllPorts": False, "AutoRemove": True,
         "Memory": MEMORY, "MemorySwap": MEMORY, "NanoCpus": CPU, "PidsLimit": PIDS,
         "Tmpfs": {"/tmp": TMPFS},
+        "Runtime": "runc", "CgroupParent": "",
     }
     for key, expected in pins.items():
         if host.get(key) != expected:
             raise BoxError(f"Created container differs from policy: {key}")
     for field in ("Binds", "Mounts", "VolumesFrom", "CapAdd", "Devices", "DeviceRequests",
-                  "DeviceCgroupRules", "Links", "ExtraHosts", "PortBindings", "GroupAdd"):
+                  "DeviceCgroupRules", "Links", "ExtraHosts", "PortBindings", "GroupAdd", "Sysctls"):
         if host.get(field):
             raise BoxError(f"Created container has an unexpected setting: {field}")
     if any(mount.get("Type") != "tmpfs" or mount.get("Destination") != "/tmp" for mount in record["Mounts"]):
@@ -183,19 +233,56 @@ class LocalDocker:
                         job.kill()
                 return bytes(data)
 
-    def _run(self, action: str, suffix: str, payload: bytes, limit: int) -> bytes:
+    @contextmanager
+    def _created(self, action: str, suffix: str, *, network: str = "none", name: str | None = None):
         env = self._preflight()
-        name = f"heocr-e-{uuid4().hex}"
-        args = create_args(self.pin, name, action, suffix)
+        name = name or f"heocr-e-{uuid4().hex}"
+        args = create_args(self.pin, name, action, suffix, network=network)
         try:
             ident = self._call(args).decode("ascii").strip()
             if not _ID.fullmatch(ident):
                 raise BoxError("Docker returned an invalid container ID")
             record, = json.loads(self._call(["container", "inspect", ident]))
-            verify_created(record, ident, self.pin, env, args[args.index(self.pin.image_id) + 1:])
-            return self._stream(ident, payload, limit)
+            verify_created(record, ident, self.pin, env, args[args.index(self.pin.image_id) + 1:], network=network)
+            yield ident
         finally:
             self._call(["container", "rm", "--force", name], missing_ok=True)
+
+    def _run(self, action: str, suffix: str, payload: bytes, limit: int, *, network: str = "none") -> bytes:
+        with self._created(action, suffix, network=network) as ident:
+            return self._stream(ident, payload, limit)
+
+    @contextmanager
+    def _test_network(self):
+        name = f"heocr-e-test-{uuid4().hex}"
+        ident = self._call(["network", "create", "--driver", "bridge", "--internal", name]).decode("ascii").strip()
+        try:
+            record, = json.loads(self._call(["network", "inspect", name]))
+            if (not _ID.fullmatch(ident) or record.get("Id") != ident or record.get("Name") != name
+                    or record.get("Internal") is not True or record.get("Driver") != "bridge"
+                    or record.get("Containers")):
+                raise BoxError("Invented listener network did not match its isolated bridge policy")
+            yield name
+        finally:
+            self._call(["network", "rm", name])
+
+    @contextmanager
+    def _listen_invented(self, network: str, name: str, assets: dict):
+        packet = json.dumps({path: [mime, b64encode(data).decode()] for path, (mime, data) in assets.items()}).encode()
+        with self._created("listener", "", network=network, name=name) as ident, TemporaryFile() as source:
+            source.write(packet)
+            source.seek(0)
+            with subprocess.Popen([*self.command, "start", "--attach", "--interactive", ident], env=self.environment,
+                                  stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as job:
+                try:
+                    events = _ListenerEvents(job.stdout)
+                    events.drain(20)
+                    if events.address is None:
+                        raise BoxError("Invented listener did not become ready")
+                    yield events
+                finally:
+                    if job.poll() is None:
+                        job.kill()
 
     def run_fixture(self, suffix: str, payload: bytes) -> tuple[dict, dict[str, bytes]]:
         """For invented canaries only. Production source admission is separate."""
@@ -206,6 +293,20 @@ class LocalDocker:
         receipt["box"] = {"image_id": self.pin.image_id, "platform": self.pin.platform,
                           "desktop": self.pin.desktop, "engine": self.pin.engine}
         return receipt, pdfs
+
+    def _network_control(self, suffix: str, payload: bytes, network: str) -> dict:
+        stream = self._run("export", suffix, payload, MAX_STREAM, network=network)
+        receipt, _ = decode_export(stream, self.pin, sha256(payload).hexdigest(), html=suffix == "html")
+        return receipt
+
+    def _fixture_control(self, suffix: str, payload: bytes, guard: str, files: dict[str, bytes]) -> dict:
+        if len(payload) > 128 * 1024 or any(len(data) > 128 * 1024 for data in files.values()) or len(files) > 1:
+            raise BoxError("Invented control exceeds its staging limits")
+        packet = {"fixture": b64encode(payload).decode(), "guard": guard,
+                  "files": {name: b64encode(data).decode() for name, data in files.items()}}
+        stream = self._run("fixture-control", suffix, json.dumps(packet).encode(), MAX_STREAM)
+        receipt, _ = decode_export(stream, self.pin, sha256(payload).hexdigest(), html=suffix == "html")
+        return receipt
 
     def repeat_docx_fixture(self, payload: bytes) -> tuple[dict, dict[str, bytes]]:
         """Compare two fresh-box exports of an invented DOCX."""
@@ -247,7 +348,14 @@ class LocalDocker:
         payload = json.loads(spec)
         if not payload.get("host_paths") or not payload.get("targets"):
             raise BoxError("Probe needs invented host paths and listener targets")
+        if not set(HOST_PATHS) <= set(payload["host_paths"]):
+            raise BoxError("Probe does not check the required Mac and Docker paths")
         return validate_probe(json.loads(self._run("probe", "", spec, MAX_RECEIPT)), payload)
+
+    def _open_probe(self, spec: bytes, network: str) -> dict:
+        payload = json.loads(spec)
+        record = json.loads(self._run("probe", "", spec, MAX_RECEIPT, network=network))
+        return validate_probe(record, payload, opened=True)
 
 
 def decode_export(raw: bytes, pin: ImagePin, source_sha256: str, *, html: bool = False) -> tuple[dict, dict[str, bytes]]:
@@ -295,11 +403,13 @@ def decode_export(raw: bytes, pin: ImagePin, source_sha256: str, *, html: bool =
         raise BoxError("Invalid container output stream") from None
 
 
-def validate_probe(record: dict, spec: dict) -> dict:
-    if (record.get("schema") != "hdoc_e_box_probe.v1" or record.get("interfaces") != ["lo"]
+def validate_probe(record: dict, spec: dict, *, opened: bool = False) -> dict:
+    interfaces = record.get("interfaces", [])
+    interface_ok = ("lo" in interfaces and len(interfaces) > 1) if opened else interfaces == ["lo"]
+    if (record.get("schema") != "hdoc_e_box_probe.v1" or not interface_ok
             or record.get("cap_eff") != 0 or record.get("no_new_privs") != 1 or record.get("seccomp") != 2
             or record.get("root_write_denied") is not True
             or record.get("host_paths_absent") != [True] * len(spec["host_paths"])
-            or record.get("unreachable") != [True] * len(spec["targets"])):
+            or record.get("unreachable") != [not opened] * len(spec["targets"])):
         raise BoxError("Inside-box isolation probe failed")
     return record

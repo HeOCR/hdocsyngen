@@ -6,9 +6,9 @@ Review this rule set and the exact implementation bytes before running it on a p
 | --- | --- |
 | Package limits | DOCX only. 32 MiB source, 4,096 ZIP entries, 32 MiB per expanded part and 128 MiB expanded total. Check ZIP readability and CRCs, content types, relationship targets, XML well-formedness and a single declared main WordprocessingML document body. |
 | Passwords and macros | Hold encrypted ZIP and OLE envelopes, VBA parts, macro-enabled content types and ActiveX. |
-| Content dependencies | Hold imported chunks and subdocuments. Hold used relationships that render external pictures, objects, charts, data or media and direct external image references in VML or SVG. Keep cached external links with embedded copies on hold until both exporters demonstrate use of the copy. |
+| Content dependencies | Hold imported chunks and subdocuments. Hold every external relationship, including unused relationships, unless its full type URI is an approved passive hyperlink or attached-template URI. Hold direct external image references in VML or SVG. Keep cached external links with embedded copies on hold until both exporters demonstrate use of the copy. |
 | Fields | Check simple and split complex instructions. Allow the enumerated internal document fields. Hold include, link, mail/DDE, clock, external or unclassified instructions. A stored field result alone does not establish that both exports use it. |
-| Passive metadata | Keep typed unknown parts, ordinary hyperlinks, inert addresses and an attached template with automatic style updating off. An external template with `linkStyles` enabled can change rendered styles and is held. |
+| Passive metadata | Keep typed unknown parts, ordinary hyperlinks, inert addresses and an attached template in a settings part with automatic style updating off. Accept the Microsoft transitional or ECMA strict relationship namespace for those two full URIs. An external template with `linkStyles` enabled can change rendered styles and is held. |
 
 A field cache, linked image cache, or retained passive-template example needs an invented render witness where the distinction depends on producer behavior. The rule bytes and file limits are for eval review. The screen takes no pool path and has no command to run against a pool. The DOCX repeat check is independent of the source-text coverage and scorer acceptance.
 

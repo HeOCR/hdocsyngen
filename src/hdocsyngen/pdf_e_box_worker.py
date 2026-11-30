@@ -1,7 +1,10 @@
 """Image-side stdin/stdout worker, with no host file dependencies."""
 
+from base64 import b64decode
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
+from ipaddress import IPv4Address
 import errno
 import json
 import os
@@ -25,6 +28,9 @@ MARKERS = {"mac_marks": b"HEOCR_BOX_MAC_INVENTED_6427", "image_marks": b"HEOCR_B
            "macro_marks": b"HEOCR_BOX_MACRO_INVENTED_8341"}
 INSIDE_PATH = Path("/tmp/heocr-canary-inside.html")
 INSIDE_FIXTURE = f'<!doctype html><p>Invented browser fixture.</p><iframe src="{INSIDE_PATH.as_uri()}"></iframe>'.encode()
+CONTROL_ROOT = Path("/tmp/heocr-e-controls")
+CONTROL_FILES = frozenset({"local.txt", "local.html", "local.png", "local.odt"})
+CONTROL_PORT = 8765
 PDF_FILTER = 'pdf:writer_pdf_Export:{"EmbedStandardFonts":{"type":"boolean","value":"true"}}'
 HTML_FILTER = "html:HTML (StarWriter)"
 LO_PROFILE = b'''<?xml version="1.0" encoding="UTF-8"?>
@@ -51,11 +57,23 @@ def _call(args: list[str], home: Path, timeout: int, *, capture: bool = False) -
     return result.stdout if capture else b""
 
 
-def libreoffice(source: Path, folder: Path, kind: str) -> Path:
+def libreoffice(source: Path, folder: Path, kind: str, guard: str = "closed") -> Path:
     folder.mkdir()
     profile = folder / "profile"
     (profile / "user").mkdir(parents=True)
-    (profile / "user" / "registrymodifications.xcu").write_bytes(LO_PROFILE)
+    settings = LO_PROFILE
+    if guard == "links":
+        settings = settings.replace(b'name="Link" oor:op="fuse"><value>2</value>',
+                                    b'name="Link" oor:op="fuse"><value>0</value>')
+    elif guard == "fields":
+        settings = settings.replace(b'name="Field" oor:op="fuse"><value>false</value>',
+                                    b'name="Field" oor:op="fuse"><value>true</value>')
+    elif guard == "macros":
+        settings = settings.replace(b'name="MacroSecurityLevel" oor:op="fuse"><value>3</value>',
+                                    b'name="MacroSecurityLevel" oor:op="fuse"><value>0</value>')
+        settings = settings.replace(b'name="DisableMacrosExecution" oor:op="fuse"><value>true</value>',
+                                    b'name="DisableMacrosExecution" oor:op="fuse"><value>false</value>')
+    (profile / "user" / "registrymodifications.xcu").write_bytes(settings)
     output_filter = {"pdf": PDF_FILTER, "html": HTML_FILTER}[kind]
     _call([TOOLS["libreoffice"], f"-env:UserInstallation={profile.as_uri()}", "--headless", "--norestore",
            "--convert-to", output_filter, "--outdir", str(folder), str(source)], folder, 40)
@@ -108,7 +126,7 @@ def _content_signature(pdf: Path, folder: Path) -> tuple[int, str, dict[str, int
     return int(match[1]), sha256(data).hexdigest(), marks
 
 
-def export(payload: bytes, suffix: str, optional: bool) -> bytes:
+def export(payload: bytes, suffix: str, optional: bool, *, guard: str = "closed") -> bytes:
     if suffix not in {"docx", "odt", "html"} or not payload or len(payload) > MAX_SOURCE:
         raise ValueError("Invalid fixture")
     with TemporaryDirectory(dir="/tmp") as scratch:
@@ -121,8 +139,8 @@ def export(payload: bytes, suffix: str, optional: bool) -> bytes:
         if suffix == "html":
             routes = [("chromium", "browser.pdf", lambda: chromium(source, root / "browser"))]
         else:
-            routes = [("libreoffice", "native.pdf", lambda: libreoffice(source, root / "lo_pdf", "pdf")),
-                      ("chromium", "browser.pdf", lambda: chromium(libreoffice(source, root / "lo_html", "html"),
+            routes = [("libreoffice", "native.pdf", lambda: libreoffice(source, root / "lo_pdf", "pdf", guard)),
+                      ("chromium", "browser.pdf", lambda: chromium(libreoffice(source, root / "lo_html", "html", guard),
                                                                     root / "browser"))]
             if optional:
                 routes.append(("pandoc_latex", "pandoc.pdf", lambda: pandoc_latex(source, root / "latex")))
@@ -150,7 +168,9 @@ def export(payload: bytes, suffix: str, optional: bool) -> bytes:
 def _unreachable(target: list) -> bool:
     host, port = target
     try:
-        with socket.create_connection((host, port), timeout=1):
+        with socket.create_connection((host, port), timeout=1) as connection:
+            connection.sendall(b"GET /__probe HTTP/1.0\r\n\r\n")
+            connection.recv(1024)
             return False
     except OSError:
         return True
@@ -172,6 +192,55 @@ def probe(spec: dict) -> dict:
             "unreachable": [_unreachable(target) for target in spec["targets"]]}
 
 
+def listener(assets: dict) -> None:
+    """Serve invented assets from the isolated bridge IP only."""
+    replies = {path: (mime, b64decode(data, validate=True)) for path, [mime, data] in assets.items()}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            print(json.dumps({"hit": self.path}), flush=True)
+            mime, payload = replies.get(self.path, ("text/plain", MARKERS["mac_marks"]))
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_):
+            pass
+
+    address = socket.gethostbyname(socket.gethostname())
+    binding = IPv4Address(address)
+    if binding.is_unspecified or binding.is_loopback or not binding.is_private:
+        raise ValueError("Invented listener needs the private test network address")
+    with HTTPServer((address, CONTROL_PORT), Handler) as server:
+        print(json.dumps({"ready": address}), flush=True)
+        server.serve_forever(poll_interval=0.2)
+
+
+def fixture_control(spec: dict, suffix: str, optional: bool) -> bytes:
+    payload = b64decode(spec["fixture"], validate=True)
+    guard = spec["guard"]
+    files = spec["files"]
+    if guard not in {"closed", "links", "fields", "macros"} or set(files) - CONTROL_FILES or len(files) > 1:
+        raise ValueError("Unexpected invented control settings")
+    CONTROL_ROOT.mkdir()
+    for name, data in files.items():
+        target = CONTROL_ROOT / name
+        contents = b64decode(data, validate=True)
+        if len(contents) > 128 * 1024 or target.as_uri().encode() not in _fixture_locations(payload, suffix):
+            raise ValueError("Control may expose only the referenced invented file")
+        target.write_bytes(contents)
+    return export(payload, suffix, optional, guard=guard)
+
+
+def _fixture_locations(payload: bytes, suffix: str) -> bytes:
+    if suffix == "html":
+        return payload
+    with ZipFile(BytesIO(payload)) as archive:
+        return b"\n".join(archive.read(name) for name in archive.namelist() if name.endswith((".xml", ".rels")))
+
+
 def main(argv: list[str]) -> int:
     try:
         if argv == ["probe"]:
@@ -181,6 +250,11 @@ def main(argv: list[str]) -> int:
             result = json.dumps(probe(json.loads(payload)), sort_keys=True).encode()
         elif len(argv) == 3 and argv[0] == "export" and argv[2] in {"optional", "required"}:
             result = export(sys.stdin.buffer.read(MAX_SOURCE + 1), argv[1], argv[2] == "optional")
+        elif len(argv) == 3 and argv[0] == "fixture-control" and argv[2] in {"optional", "required"}:
+            result = fixture_control(json.loads(sys.stdin.buffer.read(512 * 1024 + 1)), argv[1], argv[2] == "optional")
+        elif argv == ["listener"]:
+            listener(json.loads(sys.stdin.buffer.read(512 * 1024 + 1)))
+            return 0
         elif argv == ["inside-control"]:
             if sys.stdin.buffer.read(len(INSIDE_FIXTURE) + 1) != INSIDE_FIXTURE:
                 return 1

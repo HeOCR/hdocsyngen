@@ -6,8 +6,7 @@ import posixpath
 import re
 from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
-import zlib
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZipFile
 
 from .pdf_e_box import MAX_SOURCE
 from .pdf_e_package import CT, MAIN, OWNER_REL, PKG, REL, WORD_NS
@@ -17,16 +16,14 @@ MAX_PARTS = 4096
 MAX_PART = 32 * 1024**2
 MAX_EXPANDED = 128 * 1024**2
 CFB = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-REL_ATTR = tuple("{" + ns + "}" for ns in OWNER_REL)
 W = tuple("{" + ns + "}" for ns in WORD_NS)
+MEDIA_ATTRS = tuple(f"{{{ns}}}{attr}" for ns in OWNER_REL for attr in ("embed", "link"))
 OFFICE = "{urn:schemas-microsoft-com:office:office}"
 VML = "{urn:schemas-microsoft-com:vml}"
 SVG = "{http://www.w3.org/2000/svg}"
 XLINK = "{http://www.w3.org/1999/xlink}"
-VISIBLE_REL = frozenset({"image", "oleobject", "package", "subdocument", "afchunk", "frame", "chart",
-                         "externaldata", "audio", "video", "media", "diagramdata", "mailmergesource",
-                         "recipients", "hyperlinkbase"})
 METADATA_REL = frozenset({"attachedtemplate", "hyperlink", "customxml", "customxmlprops"})
+PASSIVE_EXTERNAL = frozenset(f"{ns}/{role}" for ns in OWNER_REL for role in ("hyperlink", "attachedTemplate"))
 MACRO_PARTS = frozenset({"activex", "vbadata.xml", "vbaproject.bin", "vbaprojectsignature.bin"})
 CSS_URL = re.compile(r"url\s*\(\s*(['\"]?)([^)]*?)\1\s*\)", re.I)
 INTERNAL_FIELDS = frozenset("PAGE NUMPAGES SECTION SECTIONPAGES REF PAGEREF NOTEREF TOC TC SEQ LISTNUM AUTONUM "
@@ -54,7 +51,10 @@ class _Relationship:
 
 
 def _xml(data: bytes) -> ET.Element:
-    return ET.fromstring(data, parser=ET.XMLParser(target=_NoDtd()))
+    try:
+        return ET.fromstring(data, parser=ET.XMLParser(target=_NoDtd()))
+    except ET.ParseError:
+        raise ScreenDrop("malformed_package") from None
 
 
 def _member_name(name: str) -> bool:
@@ -89,7 +89,8 @@ def _contents(root: ET.Element, names: set[str]) -> dict[str, str]:
             raise ScreenDrop("macros_or_activex")
         entries[key] = mime
     types = {name: overrides.get(name, defaults.get(name.rpartition(".")[2].lower(), "")) for name in sorted(names)}
-    if not all(types.values()) or types.get("_rels/.rels") != PKG + "relationships+xml":
+    if (not all(types.values()) or types.get("_rels/.rels") != PKG + "relationships+xml"
+            or any(name.lower().endswith(".rels") and mime != PKG + "relationships+xml" for name, mime in types.items())):
         raise ScreenDrop("malformed_package")
     return types
 
@@ -143,6 +144,8 @@ def _relationships(types: dict[str, str], xml: dict[str, ET.Element]) -> dict[st
                 raise ScreenDrop("malformed_package")
             if _macro(kind):
                 raise ScreenDrop("macros_or_activex")
+            if mode == "External" and kind not in PASSIVE_EXTERNAL:
+                raise ScreenDrop("outside_visible_content")
             target = value if mode == "External" else _part_target(owner, value)
             if mode == "Internal" and target not in types:
                 raise ScreenDrop("malformed_package")
@@ -191,13 +194,8 @@ def _visible(root: ET.Element, relationships: dict[str, _Relationship]) -> None:
                 else:
                     raise ScreenDrop("malformed_field")
 
-        for attr, ident in node.attrib.items():
-            if attr.startswith(REL_ATTR) or attr == OFFICE + "relid":
-                rel = relationships.get(ident)
-                if (rel is not None and rel.external and rel.role not in METADATA_REL
-                        and (rel.role in VISIBLE_REL or attr.endswith("}link"))):
-                    # Even if an embedded copy is present, keeping it needs a live invented proof.
-                    raise ScreenDrop("outside_visible_content")
+        if any((rel := relationships.get(node.get(attr, ""))) is not None and rel.external for attr in MEDIA_ATTRS):
+            raise ScreenDrop("outside_visible_content")
         if ((ns == VML and name in {"imagedata", "fill"}) or (ns == SVG and name in {"image", "use", "feImage"})):
             value = node.get("src") or node.get("href") or node.get(XLINK + "href") or node.get(OFFICE + "href") or ""
             if value.strip() and not value.strip().lower().startswith(("#", "data:")):
@@ -213,20 +211,20 @@ def _visible(root: ET.Element, relationships: dict[str, _Relationship]) -> None:
         raise ScreenDrop("malformed_field")
 
 
-def screen_docx(payload: bytes) -> None:
-    """Accept a byte string or raise a counts-only drop reason. This function has no pool entry point."""
+def _screen(payload: bytes) -> None:
     if not payload or len(payload) > MAX_SOURCE:
         raise ScreenDrop("oversize" if payload else "malformed_package")
     if payload.startswith(CFB):
         raise ScreenDrop("encrypted_or_legacy_package")
-    try:
-        with ZipFile(BytesIO(payload)) as archive:
-            types, xml = _parts(archive)
-        graphs = _relationships(types, xml)
-    except ScreenDrop:
-        raise
-    except (BadZipFile, EOFError, ET.ParseError, KeyError, NotImplementedError, RuntimeError, ValueError, zlib.error):
-        raise ScreenDrop("malformed_package") from None
+    with ZipFile(BytesIO(payload)) as archive:
+        types, xml = _parts(archive)
+    graphs = _relationships(types, xml)
+
+    for owner, graph in graphs.items():
+        if any(rel.external and rel.role == "attachedtemplate" for rel in graph.values()):
+            if owner not in xml or not any(xml[owner].tag == ns + "settings" for ns in W):
+                raise ScreenDrop("outside_visible_content")
+            _visible(xml[owner], graph)
 
     main = [rel.target for rel in graphs.get("", {}).values() if rel.role == "officedocument" and not rel.external]
     if (len(main) != 1 or types.get(main[0]) != MAIN + "document.main+xml"
@@ -242,3 +240,13 @@ def screen_docx(payload: bytes) -> None:
         if name in xml:
             _visible(xml[name], graph)
         todo.extend(rel.target for rel in graph.values() if not rel.external and rel.role not in METADATA_REL)
+
+
+def screen_docx(payload: bytes) -> None:
+    """Accept a byte string or raise a stable code without source details."""
+    try:
+        _screen(payload)
+    except ScreenDrop:
+        raise
+    except Exception:
+        raise ScreenDrop("malformed_package") from None

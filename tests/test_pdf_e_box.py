@@ -1,15 +1,22 @@
 """Transport, policy and fixture tests which never invoke Docker or producers."""
 
+from base64 import b64encode
 from copy import deepcopy
+from contextlib import contextmanager
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
+from pathlib import Path
+import socket
 import sys
+from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
 from hdocsyngen import pdf_e_box as box, pdf_e_box_worker as worker
+import pdf_e_box_canaries as canaries
 from pdf_e_box_canaries import CASES, MACRO_MARKER, OBSERVABLES, collect_closed, evaluate, prepare
 from pdf_e_fixtures import office
 
@@ -31,6 +38,7 @@ def created(pin, command):
                            "UsernsMode": "", "PublishAllPorts": False, "AutoRemove": True,
                            "Memory": box.MEMORY, "MemorySwap": box.MEMORY, "NanoCpus": box.CPU, "PidsLimit": box.PIDS,
                            "Tmpfs": {"/tmp": box.TMPFS}, "LogConfig": {"Type": "none"},
+                           "Runtime": "runc", "CgroupParent": "", "Sysctls": None,
                            "RestartPolicy": {"Name": "no"},
                            "Ulimits": [{"Name": "fsize", "Soft": box.MAX_PDF, "Hard": box.MAX_PDF}]}}
 
@@ -45,8 +53,27 @@ def test_create_only_passes_fixed_flags(pin):
     assert args[-3:] == ["export", "docx", "required"]
     with pytest.raises(ValueError, match="fixture format"):
         box.create_args(pin, "invented", "export", "../../private")
+    with pytest.raises(ValueError, match="invented bridge"):
+        box.create_args(pin, "invented", "export", "docx", network="host")
+    with pytest.raises(ValueError, match="other guards closed"):
+        box.create_args(pin, "invented", "fixture-control", "docx", network="heocr-e-test-" + "a"*32)
     with pytest.raises(ValueError, match="pinned local"):
         box.ImagePin("latest", pin.platform, pin.engine, pin.desktop, pin.versions, pin.fonts_sha256)
+
+
+def test_real_constructor_checks_local_socket_without_docker(pin, monkeypatch):
+    monkeypatch.setattr(box.sys, "platform", "darwin")
+    monkeypatch.setenv("DOCKER_HOST", "invented-nonlocal-endpoint")
+    with TemporaryDirectory(prefix="heocr-socket-", dir="/tmp") as scratch, socket.socket(socket.AF_UNIX) as listener:
+        path = Path(scratch) / "box.sock"
+        listener.bind(str(path))
+        docker = box.LocalDocker(path, pin)
+        assert docker.command == ["docker", "--host", f"unix://{path.resolve()}"]
+        assert "DOCKER_HOST" not in docker.environment
+        path = Path(scratch) / "not-a-socket"
+        path.touch()
+        with pytest.raises(box.BoxError, match="local Docker Unix socket"):
+            box.LocalDocker(path, pin)
 
 
 @pytest.mark.parametrize("group,key,value", [
@@ -56,6 +83,8 @@ def test_create_only_passes_fixed_flags(pin):
     ("HostConfig", "SecurityOpt", ["seccomp=unconfined"]), ("HostConfig", "PidMode", "host"),
     ("Config", "User", "0"), ("Config", "Env", ["INVENTED_HOST_VALUE=1"]),
     ("Config", "AttachStderr", True),
+    ("HostConfig", "Runtime", "invented runtime"), ("HostConfig", "CgroupParent", "another cgroup"),
+    ("HostConfig", "Sysctls", {"invented.sysctl": "1"}),
 ])
 def test_created_readback_fails_closed(pin, group, key, value):
     command = ["-I", "-B", "/opt/heocr/box_worker.py", "probe"]
@@ -118,6 +147,62 @@ def test_probe_needs_inside_box_isolation_evidence(key, value):
     assert box.validate_probe(record, spec) == record
     with pytest.raises(box.BoxError, match="isolation probe"):
         box.validate_probe(record | {key: value}, spec)
+
+
+def test_bridge_events_keep_ready_and_hits_from_the_same_stream_chunk():
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as stream, os.fdopen(writer, "wb", buffering=0) as sender:
+        sender.write(b'{"ready":"172.19.0.2"}\n{"hit":"/__probe"}\n{"hit":"/__probe"}\n')
+        events = box._ListenerEvents(stream)
+        events.drain(0.1)
+        assert events.address == "172.19.0.2"
+        events.drain(0)
+        assert events.hits == ["/__probe", "/__probe"]
+
+
+def test_listener_binds_its_private_test_address_only(monkeypatch, capsys):
+    monkeypatch.setattr(worker.socket, "gethostbyname", lambda _: "172.19.0.2")
+
+    class Server:
+        def __init__(self, address, handler):
+            assert address == ("172.19.0.2", box.CONTROL_PORT)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def serve_forever(self, poll_interval):
+            pass
+
+    monkeypatch.setattr(worker, "HTTPServer", Server)
+    worker.listener({})
+    assert json.loads(capsys.readouterr().out) == {"ready": "172.19.0.2"}
+    monkeypatch.setattr(worker.socket, "gethostbyname", lambda _: "0.0.0.0")
+    with pytest.raises(ValueError, match="private test network"):
+        worker.listener({})
+
+
+def test_single_file_control_preserves_bytes_and_never_stages_an_unreferenced_path(monkeypatch, tmp_path):
+    root = tmp_path / "in-box"
+    monkeypatch.setattr(worker, "CONTROL_ROOT", root)
+    source = f'<iframe src="{(root / "local.html").as_uri()}"></iframe>'.encode()
+    asset = b"Invented resource content."
+
+    def export(payload, suffix, optional, *, guard):
+        assert payload == source and suffix == "html" and not optional and guard == "closed"
+        assert {file.name for file in root.iterdir()} == {"local.html"}
+        assert (root / "local.html").read_bytes() == asset
+        return b"invented PDF envelope"
+
+    monkeypatch.setattr(worker, "export", export)
+    packet = {"fixture": b64encode(source).decode(), "guard": "closed",
+              "files": {"local.html": b64encode(asset).decode()}}
+    assert worker.fixture_control(packet, "html", False) == b"invented PDF envelope"
+    monkeypatch.setattr(worker, "CONTROL_ROOT", tmp_path / "different-in-box")
+    with pytest.raises(ValueError, match="only the referenced invented file"):
+        worker.fixture_control(packet, "html", False)
 
 
 def test_untrusted_archive_never_accepts_paths_or_unpinned_bytes(pin):
@@ -234,7 +319,8 @@ def test_canaries_use_invented_payloads_and_need_matching_positive_controls(tmp_
     assert set(plan) == set(CASES)
     with ZipFile(folder / "fixtures" / "macro.odt") as archive:
         assert MACRO_MARKER.encode() in archive.read("Basic/Standard/Marker.xml")
-    assert (folder / "outside" / "mac.png").is_file()
+    assert (folder / "outside" / "local.png").is_file()
+    assert {file.name for file in (folder / "fixtures").iterdir()} == set(plan)
     closed = {name: {"sha256": case["sha256"], "image_id": pin.image_id, "required_exports": 2,
                      **dict.fromkeys(OBSERVABLES, 0)} for name, case in plan.items()}
     assert not evaluate(plan, pin.image_id, closed, {})["passed"]
@@ -262,6 +348,10 @@ def test_closed_collection_needs_no_host_pdf_reader_or_docker(tmp_path, pin):
             row = {"status": "exported", "marks": dict.fromkeys(box.MARK_KEYS, 0)}
             return {"source_sha256": sha256(payload).hexdigest(), "chains": dict.fromkeys(routes, row)}, {}
 
+        def _fixture_control(self, suffix, payload, guard, files):
+            assert guard == "closed" and set(files) == {"local.odt"}
+            return self.run_fixture(suffix, payload)[0]
+
     observations = collect_closed(folder, plan, FakeClosed(pin), lambda: 0)
     assert set(observations) == set(CASES)
     assert observations["plain.docx"]["required_exports"] == 2
@@ -287,3 +377,79 @@ def test_inside_control_is_an_explicit_fixture_only_worker_action(pin, monkeypat
     monkeypatch.setattr(box, "decode_export", decode)
     docker.inside_control()
     assert actions == [("inside-control", "", worker.INSIDE_FIXTURE, box.MAX_STREAM)]
+
+
+def test_rehearsal_generates_closed_and_opened_observations(pin, monkeypatch, tmp_path):
+    root = tmp_path / "run"
+    calls = []
+
+    class Events:
+        address = "172.19.0.2"
+
+        def __init__(self):
+            self.hits = []
+
+        def drain(self, timeout):
+            pass
+
+    class FakeDocker:
+        def __init__(self, socket_path, image):
+            self.pin = image
+            self.events = Events()
+
+        @contextmanager
+        def _test_network(self):
+            yield "invented-bridge"
+
+        @contextmanager
+        def _listen_invented(self, network, name, assets):
+            assert network == "invented-bridge" and set(assets) >= {"/image", "/odt-section.odt"}
+            self.by_hash = {sha256(file.read_bytes()).hexdigest(): file.name for file in (root / "fixtures").iterdir()}
+            yield self.events
+
+        def probe(self, spec):
+            assert set(box.HOST_PATHS) <= set(json.loads(spec)["host_paths"])
+            self.spec = spec
+            return {"unreachable": [True, True]}
+
+        def _open_probe(self, spec, network):
+            assert spec == self.spec and network == "invented-bridge"
+            self.events.hits.extend(["/__probe", "/__probe"])
+            return {"unreachable": [False, False]}
+
+        def _receipt(self, suffix, payload, guard):
+            digest = sha256(payload).hexdigest()
+            name = self.by_hash[digest]
+            calls.append((guard, name))
+            marks = dict.fromkeys(box.MARK_KEYS, 0)
+            if guard != "closed" and CASES[name] in marks:
+                marks[CASES[name]] = 1
+            routes = {"chromium"} if suffix == "html" else box.REQUIRED
+            return {"source_sha256": digest, "chains": dict.fromkeys(routes, {"status": "exported", "marks": marks})}
+
+        def run_fixture(self, suffix, payload):
+            return self._receipt(suffix, payload, "closed"), {}
+
+        def _network_control(self, suffix, payload, network):
+            assert network == "invented-bridge"
+            name = self.by_hash[sha256(payload).hexdigest()]
+            self.events.hits.append(canaries.NETWORK_PATHS[name])
+            return self._receipt(suffix, payload, "network")
+
+        def _fixture_control(self, suffix, payload, guard, files):
+            name = self.by_hash[sha256(payload).hexdigest()]
+            if name in canaries.LOCAL_FILES:
+                assert guard == "closed" and set(files) == {canaries.LOCAL_FILES[name]}
+                return self._receipt(suffix, payload, "file")
+            assert set(files) == ({"local.odt"} if name == "link-update.odt" else set())
+            return self._receipt(suffix, payload, guard)
+
+        def inside_control(self):
+            return self._receipt("html", worker.INSIDE_FIXTURE, "inside")
+
+    monkeypatch.setattr(canaries, "LocalDocker", FakeDocker)
+    summary = canaries.run_rehearsal(root, tmp_path / "invented.sock", pin)
+    assert summary["passed"]
+    assert {name for guard, name in calls if guard == "closed"} == set(CASES)
+    assert json.loads((root / "probe.json").read_bytes())["opened_listener_hits"] == 2
+    assert (root / "positive.json").is_file() and (root / "control-code.json").is_file()

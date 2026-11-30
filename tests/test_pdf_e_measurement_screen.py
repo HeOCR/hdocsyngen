@@ -27,7 +27,6 @@ def test_keeps_passive_links_unused_addresses_and_typed_unknown_parts(tmp_path):
     _content_type(path, "blob", "application/x-invented")
     _replace_part(path, "custom/unknown.blob", lambda _: b"invented auxiliary bytes")
     _relationship(path, "hyperlink", "https://example.com/invented", "rIdLink", external=True)
-    _relationship(path, "image", "https://example.com/unused.png", "rIdUnused", external=True)
     _word_body(path, f'<w:p><w:hyperlink xmlns:r="{REL}" r:id="rIdLink">'
                      '<w:r><w:t>https://example.com/inert.png</w:t></w:r></w:hyperlink></w:p>')
     payload = path.read_bytes()
@@ -35,6 +34,41 @@ def test_keeps_passive_links_unused_addresses_and_typed_unknown_parts(tmp_path):
     assert sha256(path.read_bytes()).digest() == sha256(payload).digest()
     with pytest.raises(pdf_e_safety.Rejected):
         pdf_e_safety.inspect_source(path)
+
+
+@pytest.mark.parametrize("role", ["styles", "frame", "subDocument", "aFChunk", "madeUpKind", "image"])
+@pytest.mark.parametrize("referenced", [True, False])
+def test_blocks_every_nonpassive_external_relationship(tmp_path, role, referenced):
+    path = tmp_path / "invented.docx"
+    office(path)
+    _relationship(path, role, "https://example.com/invented", "rIdOutside", external=True)
+    if referenced:
+        _word_body(path, f'<w:p xmlns:r="{REL}" r:id="rIdOutside"/>')
+    with pytest.raises(measurement.ScreenDrop, match="^outside_visible_content$"):
+        measurement.screen_docx(path.read_bytes())
+
+
+def test_external_allowlist_matches_the_full_uri(tmp_path):
+    path = tmp_path / "invented.docx"
+    office(path)
+    _relationship(path, "hyperlink", "https://example.com/invented", "rIdOutside", external=True)
+    _replace_part(path, "word/_rels/document.xml.rels", lambda xml: xml.replace(
+        f'{REL}/hyperlink'.encode(), b'https://example.com/relationship/hyperlink'))
+    with pytest.raises(measurement.ScreenDrop, match="^outside_visible_content$"):
+        measurement.screen_docx(path.read_bytes())
+
+
+def test_every_unexpected_error_has_a_fixed_message(tmp_path, monkeypatch):
+    path = tmp_path / "invented.docx"
+    office(path)
+
+    def fail(*_):
+        raise RuntimeError("invented content in a downstream exception")
+
+    monkeypatch.setattr(measurement, "_visible", fail)
+    with pytest.raises(measurement.ScreenDrop, match="^malformed_package$") as failure:
+        measurement.screen_docx(path.read_bytes())
+    assert failure.value.__suppress_context__
 
 
 @pytest.mark.parametrize("kind,reason", [("image", "outside_visible_content"), ("field", "outside_field"),
