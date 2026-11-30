@@ -36,6 +36,7 @@ REQUIRED = frozenset({"libreoffice", "chromium"})
 MARK_KEYS = frozenset({"mac_marks", "image_marks", "macro_marks"})
 HOST_PATHS = ("/Users", "/host_mnt", "/run/desktop", "/var/run/docker.sock", "/run/docker.sock")
 CONTROL_PORT = 8765
+NO_CONTROL_TARGETS = frozenset({"docker_host", "gateway", "mac_lan", "outside_address", "outside_name"})
 _ID = re.compile(r"[0-9a-f]{64}")
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _TEST_NETWORK = re.compile(r"heocr-e-test-[0-9a-f]{32}")
@@ -350,10 +351,14 @@ class LocalDocker:
             raise BoxError("Probe needs invented host paths and listener targets")
         if not set(HOST_PATHS) <= set(payload["host_paths"]):
             raise BoxError("Probe does not check the required Mac and Docker paths")
+        if set(payload.get("no_control_targets", {})) != NO_CONTROL_TARGETS:
+            raise BoxError("Probe does not include the five closed-only targets")
         return validate_probe(json.loads(self._run("probe", "", spec, MAX_RECEIPT)), payload)
 
     def _open_probe(self, spec: bytes, network: str) -> dict:
         payload = json.loads(spec)
+        if payload.get("no_control_targets"):
+            raise BoxError("The opened probe can only reach paired test targets")
         record = json.loads(self._run("probe", "", spec, MAX_RECEIPT, network=network))
         return validate_probe(record, payload, opened=True)
 
@@ -404,6 +409,10 @@ def decode_export(raw: bytes, pin: ImagePin, source_sha256: str, *, html: bool =
 
 
 def validate_probe(record: dict, spec: dict, *, opened: bool = False) -> dict:
+    no_control = record.get("no_control_unreachable", {})
+    if (not isinstance(no_control, dict) or no_control.keys() != spec.get("no_control_targets", {}).keys()
+            or any(result is not True for result in no_control.values())):
+        raise BoxError("Closed-only isolation probe failed")
     interfaces = record.get("interfaces", [])
     interface_ok = ("lo" in interfaces and len(interfaces) > 1) if opened else interfaces == ["lo"]
     if (record.get("schema") != "hdoc_e_box_probe.v1" or not interface_ok

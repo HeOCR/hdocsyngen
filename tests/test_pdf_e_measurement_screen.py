@@ -1,6 +1,7 @@
 """Invented DOCX units for the proposed measurement-only screen."""
 
 from hashlib import sha256
+from xml.etree.ElementTree import Element
 from zipfile import ZipFile
 
 import pytest
@@ -54,6 +55,37 @@ def test_external_allowlist_matches_the_full_uri(tmp_path):
     _relationship(path, "hyperlink", "https://example.com/invented", "rIdOutside", external=True)
     _replace_part(path, "word/_rels/document.xml.rels", lambda xml: xml.replace(
         f'{REL}/hyperlink'.encode(), b'https://example.com/relationship/hyperlink'))
+    with pytest.raises(measurement.ScreenDrop, match="^outside_visible_content$"):
+        measurement.screen_docx(path.read_bytes())
+
+
+@pytest.mark.parametrize("role, namespace, element, attribute, allowed", [
+    ("hyperlink", "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}", "hyperlink", "id", True),
+    ("hyperlink", "{http://schemas.openxmlformats.org/drawingml/2006/main}", "hlinkClick", "id", True),
+    ("hyperlink", "{urn:example:inert}", "hyperlink", "id", False),
+    ("hyperlink", "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}", "p", "id", False),
+    ("hyperlink", "{urn:schemas-microsoft-com:vml}", "imagedata", "id", False),
+    ("hyperlink", "{urn:schemas-microsoft-com:office:office}", "OLEObject", "id", False),
+    ("hyperlink", "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}", "hyperlink", "embed", False),
+    ("attachedtemplate", "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}", "attachedTemplate", "id", True),
+    ("attachedtemplate", "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}", "hyperlink", "id", False),
+    ("hyperlink", "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}", "attachedTemplate", "id", False),
+])
+def test_external_references_must_match_element_and_attribute(role, namespace, element, attribute, allowed):
+    node = Element(namespace + element, {f"{{{REL}}}{attribute}": "invented-id"})
+    relationships = {"invented-id": measurement._Relationship(role, "", external=True)}
+    if allowed:
+        measurement._passive_references(node, relationships)
+    else:
+        with pytest.raises(measurement.ScreenDrop, match="^outside_visible_content$"):
+            measurement._passive_references(node, relationships)
+
+
+def test_document_screen_checks_external_reference_usage(tmp_path):
+    path = tmp_path / "invented.docx"
+    office(path)
+    _relationship(path, "hyperlink", "#invented", "rIdLink", external=True)
+    _word_body(path, f'<w:p xmlns:r="{REL}" r:id="rIdLink"/>')
     with pytest.raises(measurement.ScreenDrop, match="^outside_visible_content$"):
         measurement.screen_docx(path.read_bytes())
 

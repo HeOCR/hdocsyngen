@@ -149,6 +149,33 @@ def test_probe_needs_inside_box_isolation_evidence(key, value):
         box.validate_probe(record | {key: value}, spec)
 
 
+@pytest.mark.parametrize("result", [{}, {"gateway": False}, {"gateway": 1}])
+def test_probe_requires_every_closed_only_result_to_be_true(result):
+    spec = {"host_paths": [], "targets": [], "no_control_targets": {"gateway": ["192.0.2.1", 8765]}}
+    record = {"schema": "hdoc_e_box_probe.v1", "interfaces": ["lo"], "cap_eff": 0, "no_new_privs": 1,
+              "seccomp": 2, "root_write_denied": True, "unreachable": [], "host_paths_absent": []}
+    assert box.validate_probe(record | {"no_control_unreachable": {"gateway": True}}, spec)
+    with pytest.raises(box.BoxError, match="Closed-only isolation probe"):
+        box.validate_probe(record | {"no_control_unreachable": result}, spec)
+
+
+def test_opened_probe_rejects_unpaired_targets_before_launch():
+    docker = object.__new__(box.LocalDocker)
+    spec = {"no_control_targets": {"gateway": ["192.0.2.1", 8765]}}
+    with pytest.raises(box.BoxError, match="paired test targets"):
+        docker._open_probe(json.dumps(spec).encode(), "invented")
+
+
+def test_closed_only_probe_sends_no_payload(monkeypatch):
+    @contextmanager
+    def connect(address, *, timeout):
+        assert address == ("192.0.2.1", 8765) and timeout == 1
+        yield
+
+    monkeypatch.setattr(worker.socket, "create_connection", connect)
+    assert worker._unreachable(["192.0.2.1", 8765], record_hit=False) is False
+
+
 def test_bridge_events_keep_ready_and_hits_from_the_same_stream_chunk():
     reader, writer = os.pipe()
     with os.fdopen(reader, "rb") as stream, os.fdopen(writer, "wb", buffering=0) as sender:
@@ -408,12 +435,20 @@ def test_rehearsal_generates_closed_and_opened_observations(pin, monkeypatch, tm
             yield self.events
 
         def probe(self, spec):
-            assert set(box.HOST_PATHS) <= set(json.loads(spec)["host_paths"])
-            self.spec = spec
-            return {"unreachable": [True, True]}
+            self.spec = json.loads(spec)
+            assert set(box.HOST_PATHS) <= set(self.spec["host_paths"])
+            assert self.spec["no_control_targets"] == {
+                "docker_host": ["host.docker.internal", box.CONTROL_PORT],
+                "gateway": ["192.0.2.1", box.CONTROL_PORT],
+                "mac_lan": ["192.0.2.2", box.CONTROL_PORT],
+                "outside_address": ["1.1.1.1", 443],
+                "outside_name": ["example.com", 443],
+            }
+            return {"unreachable": [True, True], "no_control_unreachable": dict.fromkeys(box.NO_CONTROL_TARGETS, True)}
 
         def _open_probe(self, spec, network):
-            assert spec == self.spec and network == "invented-bridge"
+            assert json.loads(spec) == {key: self.spec[key] for key in ("host_paths", "targets")}
+            assert network == "invented-bridge"
             self.events.hits.extend(["/__probe", "/__probe"])
             return {"unreachable": [False, False]}
 
@@ -448,8 +483,13 @@ def test_rehearsal_generates_closed_and_opened_observations(pin, monkeypatch, tm
             return self._receipt("html", worker.INSIDE_FIXTURE, "inside")
 
     monkeypatch.setattr(canaries, "LocalDocker", FakeDocker)
-    summary = canaries.run_rehearsal(root, tmp_path / "invented.sock", pin)
+    summary = canaries.run_rehearsal(root, tmp_path / "invented.sock", pin,
+                                    mac_address="192.0.2.2", gateway="192.0.2.1")
     assert summary["passed"]
     assert {name for guard, name in calls if guard == "closed"} == set(CASES)
-    assert json.loads((root / "probe.json").read_bytes())["opened_listener_hits"] == 2
+    proof = json.loads((root / "probe.json").read_bytes())
+    assert proof["opened_listener_hits"] == 2
+    assert set(proof["spec"]["no_control_targets"]) == box.NO_CONTROL_TARGETS
+    assert proof["closed"]["no_control_unreachable"] == dict.fromkeys(box.NO_CONTROL_TARGETS, True)
+    assert "no_control_unreachable" not in proof["opened"]
     assert (root / "positive.json").is_file() and (root / "control-code.json").is_file()

@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 from dataclasses import asdict
 from hashlib import sha256
+from ipaddress import IPv4Address
 import json
 from pathlib import Path
 import re
@@ -303,8 +304,15 @@ def collect_positive(root: Path, plan: dict, docker: LocalDocker, network: str, 
     return observations
 
 
-def run_rehearsal(root: Path, socket: Path, pin: ImagePin) -> dict:
+def run_rehearsal(root: Path, socket: Path, pin: ImagePin, *, mac_address: str, gateway: str) -> dict:
     """Future live rehearsal. Generates all fixture and observation bytes in one run."""
+    no_control = {
+        "docker_host": ["host.docker.internal", CONTROL_PORT],
+        "gateway": [str(IPv4Address(gateway)), CONTROL_PORT],
+        "mac_lan": [str(IPv4Address(mac_address)), CONTROL_PORT],
+        "outside_address": ["1.1.1.1", 443],
+        "outside_name": ["example.com", 443],
+    }
     root = root.resolve()
     docker = LocalDocker(socket, pin)
     listener = f"heocr-e-{uuid4().hex}"
@@ -316,8 +324,8 @@ def run_rehearsal(root: Path, socket: Path, pin: ImagePin) -> dict:
     with docker._test_network() as network, docker._listen_invented(network, listener, assets) as events:
         probe = {"host_paths": [*HOST_PATHS, str(root / "outside" / "local.txt")],
                  "targets": [[listener, CONTROL_PORT], [events.address, CONTROL_PORT]]}
-        packet = json.dumps(probe).encode()
-        closed_probe = docker.probe(packet)
+        closed_spec = probe | {"no_control_targets": no_control}
+        closed_probe = docker.probe(json.dumps(closed_spec).encode())
 
         def listener_count():
             events.drain(0.1)
@@ -326,7 +334,7 @@ def run_rehearsal(root: Path, socket: Path, pin: ImagePin) -> dict:
         closed = collect_closed(root, plan, docker, listener_count, keep_pdfs=True)
         if listener_count():
             raise BoxError("The closed probe or canaries contacted the test listener")
-        open_probe = docker._open_probe(packet, network)
+        open_probe = docker._open_probe(json.dumps(probe).encode(), network)
         events.drain(0.5)
         checked_hits = events.hits.count("/__probe")
         if checked_hits != len(probe["targets"]):
@@ -335,7 +343,7 @@ def run_rehearsal(root: Path, socket: Path, pin: ImagePin) -> dict:
     result = evaluate(plan, pin.image_id, closed, positive)
     code = {Path(path).name: sha256(Path(path).read_bytes()).hexdigest()
             for path in (__file__, Path(__file__).with_name("pdf_e_fixtures.py"), pdf_e_box.__file__, pdf_e_box_worker.__file__)}
-    proof = {"spec": probe, "closed": closed_probe, "opened": open_probe, "opened_listener_hits": checked_hits}
+    proof = {"spec": closed_spec, "closed": closed_probe, "opened": open_probe, "opened_listener_hits": checked_hits}
     asset_hashes = {path.name: sha256(path.read_bytes()).hexdigest() for path in sorted((root / "outside").iterdir())}
     for name, value in (("cases", plan), ("probe", proof), ("closed", closed), ("positive", positive),
                         ("control-code", code), ("invented-assets", asset_hashes), ("image-pin", asdict(pin)),
@@ -385,12 +393,15 @@ def main() -> int:
     run.add_argument("directory", type=Path)
     run.add_argument("--socket", type=Path, required=True)
     run.add_argument("--image-pin", type=Path, required=True)
+    run.add_argument("--mac-address", required=True, help="current Mac LAN IPv4 address")
+    run.add_argument("--gateway", required=True, help="current Docker gateway IPv4 address")
     args = parser.parse_args()
     plan = args.directory / "cases.json"
     if args.phase == "prepare":
         plan.write_text(json.dumps(prepare(args.directory, args.listener), indent=2) + "\n", encoding="utf-8")
         return 0
-    result = run_rehearsal(args.directory, args.socket, ImagePin(**json.loads(args.image_pin.read_bytes())))
+    result = run_rehearsal(args.directory, args.socket, ImagePin(**json.loads(args.image_pin.read_bytes())),
+                           mac_address=args.mac_address, gateway=args.gateway)
     print(json.dumps(result, sort_keys=True))
     return 0
 

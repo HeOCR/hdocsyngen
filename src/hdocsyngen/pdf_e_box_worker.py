@@ -165,15 +165,20 @@ def export(payload: bytes, suffix: str, optional: bool, *, guard: str = "closed"
         return stream.getvalue()
 
 
-def _unreachable(target: list) -> bool:
+def _unreachable(target: list, *, record_hit: bool = True) -> bool:
     host, port = target
     try:
-        with socket.create_connection((host, port), timeout=1) as connection:
-            connection.sendall(b"GET /__probe HTTP/1.0\r\n\r\n")
-            connection.recv(1024)
-            return False
+        connection = socket.create_connection((host, port), timeout=1)
     except OSError:
         return True
+    with connection:
+        if record_hit:
+            try:
+                connection.sendall(b"GET /__probe HTTP/1.0\r\n\r\n")
+                connection.recv(1024)
+            except OSError:
+                pass  # The connection succeeded. The launcher checks the listener receipt separately.
+    return False
 
 
 def probe(spec: dict) -> dict:
@@ -189,7 +194,9 @@ def probe(spec: dict) -> dict:
             "cap_eff": int(status["CapEff"], 16), "no_new_privs": int(status["NoNewPrivs"]),
             "seccomp": int(status["Seccomp"]), "root_write_denied": root_write_denied,
             "host_paths_absent": [not os.path.lexists(path) for path in spec["host_paths"]],
-            "unreachable": [_unreachable(target) for target in spec["targets"]]}
+            "unreachable": [_unreachable(target) for target in spec["targets"]],
+            "no_control_unreachable": {name: _unreachable(target, record_hit=False)
+                                       for name, target in spec.get("no_control_targets", {}).items()}}
 
 
 def listener(assets: dict) -> None:

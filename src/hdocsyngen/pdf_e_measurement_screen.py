@@ -17,13 +17,24 @@ MAX_PART = 32 * 1024**2
 MAX_EXPANDED = 128 * 1024**2
 CFB = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 W = tuple("{" + ns + "}" for ns in WORD_NS)
-MEDIA_ATTRS = tuple(f"{{{ns}}}{attr}" for ns in OWNER_REL for attr in ("embed", "link"))
+REL_NAMESPACES = tuple(f"{{{ns}}}" for ns in OWNER_REL)
+REL_IDS = frozenset(ns + "id" for ns in REL_NAMESPACES)
+DRAWING = (
+    "{http://schemas.openxmlformats.org/drawingml/2006/main}",
+    "{http://purl.oclc.org/ooxml/drawingml/main}",
+)
 OFFICE = "{urn:schemas-microsoft-com:office:office}"
 VML = "{urn:schemas-microsoft-com:vml}"
 SVG = "{http://www.w3.org/2000/svg}"
 XLINK = "{http://www.w3.org/1999/xlink}"
 METADATA_REL = frozenset({"attachedtemplate", "hyperlink", "customxml", "customxmlprops"})
 PASSIVE_EXTERNAL = frozenset(f"{ns}/{role}" for ns in OWNER_REL for role in ("hyperlink", "attachedTemplate"))
+PASSIVE_ELEMENTS = {
+    "hyperlink": frozenset(ns + "hyperlink" for ns in W) | frozenset(
+        ns + name for ns in DRAWING for name in ("hlinkClick", "hlinkHover")
+    ),
+    "attachedtemplate": frozenset(ns + "attachedTemplate" for ns in W),
+}
 MACRO_PARTS = frozenset({"activex", "vbadata.xml", "vbaproject.bin", "vbaprojectsignature.bin"})
 CSS_URL = re.compile(r"url\s*\(\s*(['\"]?)([^)]*?)\1\s*\)", re.I)
 INTERNAL_FIELDS = frozenset("PAGE NUMPAGES SECTION SECTIONPAGES REF PAGEREF NOTEREF TOC TC SEQ LISTNUM AUTONUM "
@@ -165,6 +176,18 @@ def _field(instruction: str) -> None:
         raise ScreenDrop("unclassified_field")
 
 
+def _passive_references(root: ET.Element, relationships: dict[str, _Relationship]) -> None:
+    external = {ident: rel.role for ident, rel in relationships.items() if rel.external}
+    if not external:
+        return
+    for node in root.iter():
+        for attr, ident in node.attrib.items():
+            if attr.startswith(REL_NAMESPACES) or attr == OFFICE + "relid":
+                role = external.get(ident)
+                if role is not None and (attr not in REL_IDS or node.tag not in PASSIVE_ELEMENTS[role]):
+                    raise ScreenDrop("outside_visible_content")
+
+
 def _visible(root: ET.Element, relationships: dict[str, _Relationship]) -> None:
     fields: list[list[str] | None] = []
     for node in root.iter():
@@ -194,8 +217,6 @@ def _visible(root: ET.Element, relationships: dict[str, _Relationship]) -> None:
                 else:
                     raise ScreenDrop("malformed_field")
 
-        if any((rel := relationships.get(node.get(attr, ""))) is not None and rel.external for attr in MEDIA_ATTRS):
-            raise ScreenDrop("outside_visible_content")
         if ((ns == VML and name in {"imagedata", "fill"}) or (ns == SVG and name in {"image", "use", "feImage"})):
             value = node.get("src") or node.get("href") or node.get(XLINK + "href") or node.get(OFFICE + "href") or ""
             if value.strip() and not value.strip().lower().startswith(("#", "data:")):
@@ -221,6 +242,8 @@ def _screen(payload: bytes) -> None:
     graphs = _relationships(types, xml)
 
     for owner, graph in graphs.items():
+        if owner in xml:
+            _passive_references(xml[owner], graph)
         if any(rel.external and rel.role == "attachedtemplate" for rel in graph.values()):
             if owner not in xml or not any(xml[owner].tag == ns + "settings" for ns in W):
                 raise ScreenDrop("outside_visible_content")
