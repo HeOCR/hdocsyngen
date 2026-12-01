@@ -18,9 +18,16 @@ def pool():
 def test_every_family_has_one_reading_sequence_that_covers_all_its_text(pool, family):
     for seed in range(25):
         doc = build("ordered", f"made-up-{seed}", seed, pool, family=family)
-        assert validate(doc) == [] and leave_out(doc) == []
-        units = sequence(doc)
-        said = "".join(u["text"] for u in units)
+        declared = ordered.data_tables(doc)
+        assert validate(doc) == [] and leave_out(doc, declared) == []
+        units = sequence(doc, declared)
+        said = ""
+        for u in units:                                 # the text without the footnote numbers the sequence adds
+            text = u["text"]
+            for mark in reversed(u["marks"]):
+                end = mark["offset"] + len(mark["text"]) + (u["kind"] == "footnote" and mark["offset"] == 0)
+                text = text[:mark["offset"]] + text[end:]
+            said += text
         for container, p in iter_paragraphs(doc):
             if container not in ("header", "footer"):
                 assert text_of(p) in said

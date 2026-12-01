@@ -14,7 +14,7 @@ from __future__ import annotations
 import random
 
 from ..textpool import TextPool
-from ..tree import AbstractNum, Document, Furniture, Level, Num, NumRef, Run
+from ..tree import AbstractNum, Document, Furniture, Level, Num, NumRef, Run, Table
 from .. import values as V
 from . import Builder, bullet_numbering, table_from_rows
 
@@ -141,6 +141,13 @@ def statement(b: Builder, scale: float):
 
 _MAKERS = {"circular": circular, "bulletin": bulletin, "register": register, "intake": intake,
            "protocol": protocol, "statement": statement}
+
+
+def data_tables(doc: Document) -> frozenset[str]:
+    """The declaration `reading_sequence` asks for: every table these families build holds data, none is layout."""
+    if not doc.meta.template.startswith("ordered:"):
+        raise ValueError(f"not an `ordered` document: {doc.meta.template}")
+    return frozenset(b.id for b in doc.body if isinstance(b, Table))
 
 
 def build(doc_id: str, seed: int, pool: TextPool, scale: float = 1.0, family: str | None = None) -> Document:
