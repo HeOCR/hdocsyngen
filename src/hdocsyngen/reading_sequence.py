@@ -6,13 +6,22 @@ first and each cell its own unit (a merged cell once, at its top-start position)
 their numbers. Running headers, footers and page numbers are left out. A numbered paragraph's unit starts with its
 label.
 
+Footnote numbers are printed text, so they are part of the units: the reference mark sits in its paragraph where the
+source anchors it, and each footnote's unit starts with its own number. Both are listed in the unit's `marks`
+([{"offset", "text"}], offsets into the unit's text). They are what the source says a producer draws: a page check
+must confirm each against the drawn glyphs and hold a page where it cannot.
+
+Every table must be declared by the caller as a data table (`data_tables`), never one used for layout. A cell's unit
+records its table's ruling style.
+
 A tree with a structure that has no single obvious order is not given one: `leave_out` names the reasons and
 `sequence` refuses it. No PDF stream order or PDF reader's order is used anywhere here.
 
 These are block units. Splitting a block into its rendered lines needs the page's glyph positions and is not done here.
-Footnote reference marks, which producers draw, are not part of any unit.
 """
 from __future__ import annotations
+
+from collections.abc import Collection
 
 from .numbering import model_labels
 from .tree import Document, Heading, PageBreak, Paragraph, Table, text_of, validate
@@ -29,7 +38,7 @@ class LeftOut(ValueError):
         self.reasons = reasons
 
 
-def leave_out(doc: Document) -> list[str]:
+def leave_out(doc: Document, data_tables: Collection[str] = ()) -> list[str]:
     """Why this tree gets no sequence; an empty list means it gets one."""
     reasons = set()
     if validate(doc):
@@ -39,6 +48,8 @@ def leave_out(doc: Document) -> list[str]:
         if isinstance(block, PageBreak):
             reasons.add("page_break")
         elif isinstance(block, Table):
+            if block.id not in data_tables:
+                reasons.add("undeclared_table")
             if block.ruled == "none":
                 reasons.add("unruled_table")
             if block.blocks > 1:
@@ -57,47 +68,61 @@ def leave_out(doc: Document) -> list[str]:
             reasons.add("placed_style")
         if any(r.field is not None for r in p.runs):
             reasons.add("field_in_body")
+    # a note must be numbered by an anchor in the body or in a table cell
+    anchored = {a.note_id for block in doc.body if not isinstance(block, PageBreak)
+                for p in ([q for c in block.cells for q in c.paragraphs] if isinstance(block, Table) else [block])
+                for a in p.notes}
+    if any(note.id not in anchored for note in doc.notes):
+        reasons.add("unreached_footnote")
     if doc.meta.columns not in (1, 2):
         reasons.add("column_count")
     return sorted(reasons)
 
 
-def sequence(doc: Document) -> list[dict]:
-    """The units in reading order: {"id", "kind": body|heading|cell|footnote, "text"}, plus the table position of a
-    cell. Empty cells give no unit. Raises LeftOut."""
-    reasons = leave_out(doc)
+def sequence(doc: Document, data_tables: Collection[str] = ()) -> list[dict]:
+    """The units in reading order: {"id", "kind": body|heading|cell|footnote, "text", "marks"}, plus a cell's table,
+    position and ruling style. Empty cells give no unit. Raises LeftOut."""
+    reasons = leave_out(doc, data_tables)
     if reasons:
         raise LeftOut(reasons)
     labels = model_labels(doc)
-
-    def joined(paragraphs) -> str:
-        parts = []
-        for p in paragraphs:
-            text = text_of(p)
-            if p.id in labels:
-                text = f"{labels[p.id]} {text}"
-            if text.strip():
-                parts.append(text)
-        return "\n".join(parts)
-
     units: list[dict] = []
-    anchored: list[str] = []            # note ids in the order of their anchors, which is their numbering order
+    numbers: dict[str, int] = {}        # note id -> its number: anchors are numbered as the sequence meets them
 
-    def add(unit_id: str, kind: str, paragraphs, **extra):
-        text = joined(paragraphs)
+    def add(unit_id: str, kind: str, paragraphs, number: int | None = None, **extra):
+        text, marks = "", []
+        for p in paragraphs:
+            raw, line, here, done = text_of(p), "", [], 0
+            for anchor in sorted(p.notes, key=lambda a: a.offset):
+                numbers[anchor.note_id] = len(numbers) + 1
+                line += raw[done:anchor.offset]
+                here.append((len(line), str(numbers[anchor.note_id])))
+                line += here[-1][1]
+                done = anchor.offset
+            line += raw[done:]
+            if p.id in labels:
+                line = f"{labels[p.id]} {line}"
+                here = [(at + len(labels[p.id]) + 1, mark) for at, mark in here]
+            if not line.strip():
+                continue
+            if text:
+                text += "\n"
+            elif number is not None:                    # the footnote's own number opens its unit
+                marks.append({"offset": 0, "text": str(number)})
+                text = f"{number} "
+            marks += [{"offset": len(text) + at, "text": mark} for at, mark in here]
+            text += line
         if text:
-            units.append({"id": unit_id, "kind": kind, "text": text, **extra})
+            units.append({"id": unit_id, "kind": kind, "text": text, "marks": marks, **extra})
 
     for block in doc.body:
         if isinstance(block, Table):
             for cell in sorted(block.cells, key=lambda c: (c.r, c.c)):      # c counts from the start (right) side
                 add(cell.paragraphs[0].id if cell.paragraphs else f"{block.id}:{cell.r}:{cell.c}", "cell",
-                    cell.paragraphs, table=block.id, r=cell.r, c=cell.c)
-                anchored += [a.note_id for p in cell.paragraphs for a in sorted(p.notes, key=lambda a: a.offset)]
+                    cell.paragraphs, table=block.id, r=cell.r, c=cell.c, ruled=block.ruled)
         else:
             add(block.id, "heading" if isinstance(block, Heading) else "body", [block])
-            anchored += [a.note_id for a in sorted(block.notes, key=lambda a: a.offset)]
     notes = {n.id: n for n in doc.notes}
-    for note_id in anchored:
-        add(note_id, "footnote", notes[note_id].paragraphs)
+    for note_id, number in list(numbers.items()):
+        add(note_id, "footnote", notes[note_id].paragraphs, number=number)
     return units
