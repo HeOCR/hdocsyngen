@@ -21,6 +21,7 @@ These are block units. Splitting a block into its rendered lines needs the page'
 """
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Collection
 
 from .numbering import model_labels
@@ -36,6 +37,13 @@ class LeftOut(ValueError):
     def __init__(self, reasons: list[str]):
         super().__init__("; ".join(reasons))
         self.reasons = reasons
+
+
+def digit_latin_share(lines: list[str]) -> float:
+    """Digits and Latin letters as a share of the non-space characters."""
+    chars = [c for line in lines for c in line if not c.isspace()]
+    hits = sum(c.isdigit() or (c.isalpha() and unicodedata.name(c, "").startswith("LATIN")) for c in chars)
+    return hits / len(chars) if chars else 0.0
 
 
 def leave_out(doc: Document, data_tables: Collection[str] = ()) -> list[str]:
@@ -80,8 +88,10 @@ def leave_out(doc: Document, data_tables: Collection[str] = ()) -> list[str]:
 
 
 def sequence(doc: Document, data_tables: Collection[str] = ()) -> list[dict]:
-    """The units in reading order: {"id", "kind": body|heading|cell|footnote, "text", "marks"}, plus a cell's table,
-    position and ruling style. Empty cells give no unit. Raises LeftOut."""
+    """The units in reading order: {"id", "kind": body|heading|cell|footnote, "text", "marks", "paragraphs"}, plus a
+    cell's table, position and ruling style. `paragraphs` are the unit's printed source paragraphs, each with its own
+    text and the strings in it that a producer draws itself (list label, footnote numbers). Empty cells give no unit.
+    Raises LeftOut."""
     reasons = leave_out(doc, data_tables)
     if reasons:
         raise LeftOut(reasons)
@@ -90,7 +100,7 @@ def sequence(doc: Document, data_tables: Collection[str] = ()) -> list[dict]:
     numbers: dict[str, int] = {}        # note id -> its number: anchors are numbered as the sequence meets them
 
     def add(unit_id: str, kind: str, paragraphs, number: int | None = None, **extra):
-        text, marks = "", []
+        text, marks, parts = "", [], []
         for p in paragraphs:
             raw, line, here, done = text_of(p), "", [], 0
             for anchor in sorted(p.notes, key=lambda a: a.offset):
@@ -110,10 +120,15 @@ def sequence(doc: Document, data_tables: Collection[str] = ()) -> list[dict]:
             elif number is not None:                    # the footnote's own number opens its unit
                 marks.append({"offset": 0, "text": str(number)})
                 text = f"{number} "
+            mine = [{"offset": at, "text": mark} for at, mark in here]
+            opening = marks[:1] if number is not None and not parts else []
+            parts.append({"id": p.id, "text": text + line if opening else line,
+                          "drawn_by_producer": ([labels[p.id]] if p.id in labels else [])
+                          + [m["text"] for m in opening + mine]})
             marks += [{"offset": len(text) + at, "text": mark} for at, mark in here]
             text += line
         if text:
-            units.append({"id": unit_id, "kind": kind, "text": text, "marks": marks, **extra})
+            units.append({"id": unit_id, "kind": kind, "text": text, "marks": marks, "paragraphs": parts, **extra})
 
     for block in doc.body:
         if isinstance(block, Table):

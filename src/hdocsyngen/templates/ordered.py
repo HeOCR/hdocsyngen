@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import random
 
+from ..reading_sequence import digit_latin_share
 from ..textpool import TextPool
 from ..tree import AbstractNum, Document, Furniture, Level, Num, NumRef, Run, Table
 from .. import values as V
@@ -148,6 +149,25 @@ def data_tables(doc: Document) -> frozenset[str]:
     if not doc.meta.template.startswith("ordered:"):
         raise ValueError(f"not an `ordered` document: {doc.meta.template}")
     return frozenset(b.id for b in doc.body if isinstance(b, Table))
+
+
+HEAVY_DIGITS_LATIN = 0.20            # share of the non-space characters of a page's units
+
+
+def strata(doc: Document, units: list[dict]) -> list[str]:
+    """The kinds of page this is, by script from the tree and its sequence units; a page may be of several. An intake
+    record's label-and-value tables make it form-like, not a data-table page."""
+    family = doc.meta.template.partition(":")[2]
+    tags = ["two_columns" if doc.meta.columns == 2 else "single_column"]
+    if family == "intake":
+        tags.append("form_like")
+    elif data_tables(doc):
+        tags.append("data_table")
+    if doc.nums or doc.notes:
+        tags.append("lists_and_footnotes")
+    if digit_latin_share([u["text"] for u in units]) >= HEAVY_DIGITS_LATIN:
+        tags.append("heavy_digits_latin")
+    return tags
 
 
 def build(doc_id: str, seed: int, pool: TextPool, scale: float = 1.0, family: str | None = None) -> Document:
