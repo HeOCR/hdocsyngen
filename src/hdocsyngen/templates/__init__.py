@@ -92,10 +92,11 @@ def _numeric(s: str) -> bool:
 
 
 def build(template: str, doc_id: str, seed: int, pool: TextPool, **options) -> Document:
-    """`options` go to the template; only `layouts` takes one (`scale`, the amount of text)."""
-    from . import forms, layouts, report, tables, tables_dense, tender
+    """`options` go to the template: `layouts` takes `scale` (the amount of text), `ordered` `scale` and `family`."""
+    from . import forms, layouts, ordered, report, tables, tables_dense, tender
     return {"tender": tender.build, "report": report.build, "tables": tables.build,
-            "tables_dense": tables_dense.build, "forms": forms.build, "layouts": layouts.build}[template](doc_id, seed, pool, **options)
+            "tables_dense": tables_dense.build, "forms": forms.build, "layouts": layouts.build,
+            "ordered": ordered.build}[template](doc_id, seed, pool, **options)
 
 
-TEMPLATES = ("tender", "report", "tables", "tables_dense", "forms", "layouts")
+TEMPLATES = ("tender", "report", "tables", "tables_dense", "forms", "layouts", "ordered")
