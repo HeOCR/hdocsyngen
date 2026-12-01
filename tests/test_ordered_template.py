@@ -70,3 +70,17 @@ def test_without_a_named_family_the_seed_picks_one(pool):
 def test_no_face_held_out_from_training_is_offered():
     from hdocsyngen.fonts import HELD_OUT_FAMILIES
     assert not set(ordered.FONTS) & HELD_OUT_FAMILIES
+
+
+def test_strata_are_tagged_by_script_and_an_intake_grid_is_form_like_only(pool):
+    tags = {}
+    for family in ordered.FAMILIES:
+        for seed in range(20):
+            doc = build("ordered", f"d{seed}", seed, pool, family=family)
+            got = ordered.strata(doc, sequence(doc, ordered.data_tables(doc)))
+            tags.setdefault(family, set()).update(got)
+            assert got[0] == ("two_columns" if family == "bulletin" else "single_column")
+    assert "data_table" in tags["register"] & tags["statement"]
+    assert "form_like" in tags["intake"] and "data_table" not in tags["intake"]
+    assert [f for f in ordered.FAMILIES if "lists_and_footnotes" in tags[f]] == ["protocol"]
+    assert "heavy_digits_latin" in tags["statement"] and "heavy_digits_latin" not in tags["circular"]

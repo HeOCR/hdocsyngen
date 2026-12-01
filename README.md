@@ -20,6 +20,8 @@ and prove that the gold survived each program. The gold is exact because we wrot
   writer only (Chrome), and the tree order is the reading order;
 - the `ordered` templates (six one-page families whose reading order the source states without doubt) and
   `reading_sequence`, which exports that order as block units and refuses structures that have no single order;
+- `page_reference`, which splits those units into a page's drawn lines from its glyphs and holds the page on any
+  doubt, with a seeded candidate order;
 - a byte-reproducible DOCX writer;
 - an independent DOCX reader;
 - a DOCX gold check that also accepts producer-re-saved DOCX (numIds may be renumbered).
