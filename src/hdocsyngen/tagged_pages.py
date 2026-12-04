@@ -222,7 +222,8 @@ async ({blocks, stories, prose, justify, indent, hyphenate}) => {
       proseWeight -= weights[index];
     }
     let lines, scale = 1, flow;
-    while (scale >= .64) {
+    const minimum = block.story === null ? .46 : .64;
+    while (scale >= minimum) {
       const limit = Math.max(1, Math.floor((block.h + .02) / (block.line * scale)));
       flow = block.story === null ? {words: block.text.trim().split(/\s+/), at: 0, tail: '', paragraph: true, stops: 0}
                                   : {...flows[block.story]};
@@ -230,7 +231,7 @@ async ({blocks, stories, prose, justify, indent, hyphenate}) => {
       if (lines && lines.length && (block.story !== null || flow.at === flow.words.length)) break;
       scale -= .07;
     }
-    if (!lines || !lines.length || scale < .64) {
+    if (!lines || !lines.length || scale < minimum) {
       // Keep an indivisible fixed label or passage in a shallow frame.
       // The measured run is narrowed below if it is wider than its box.
       if (block.story !== null) throw Error('text does not fit ' + block.id);
@@ -277,17 +278,13 @@ async ({blocks, stories, prose, justify, indent, hyphenate}) => {
       adjustedLines++;
       line.classList.remove('justified');
       ink = range.getBoundingClientRect();
-      if (overflowing()) {
+      for (let attempt = 0; overflowing() && attempt < 7; attempt++) {
         const style = getComputedStyle(line);
-        const pad = parseFloat(style.paddingInlineStart);
-        const available = box.width - pad - 1.5;
-        const width = Math.min(ink.width, available);
-        const scale = width / ink.width;
-        const left = style.direction === 'rtl' ? box.right - pad - width : box.left + pad;
-        // Scale the browser's measured run. Changing the font size can
-        // change its metrics again, especially for a fallback glyph.
-        line.style.transformOrigin = 'left center';
-        line.style.transform = `translateX(${left - box.left - (ink.left - box.left) * scale}px) scaleX(${scale})`;
+        const available = box.width - parseFloat(style.paddingInlineStart) - 1.5;
+        // Re-measure each change. Chrome's PDF writer can put a CSS
+        // transform in a form XObject that the flat line reader cannot see.
+        const scale = Math.min(.92, .98 * available / ink.width);
+        line.style.fontSize = (parseFloat(style.fontSize) * scale) + 'px';
         ink = range.getBoundingClientRect();
       }
     }

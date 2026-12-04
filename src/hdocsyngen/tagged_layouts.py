@@ -85,12 +85,15 @@ class Layout:
         self.ambiguities.append({"blocks": list(blocks), "rule": rule})
 
     def take(self, count):
-        end = self.cursor + count
-        if end > len(self.words):
-            raise ValueError(f"page {self.ordinal} exhausted its unique prose window")
-        text = " ".join(self.words[self.cursor:end])
-        self.cursor = end
-        return text
+        words = []
+        while len(words) < count:
+            if self.cursor == len(self.words):
+                raise ValueError(f"page {self.ordinal} exhausted its unique prose window")
+            word = self.words[self.cursor]
+            self.cursor += 1
+            if any(c.isalnum() for c in word):
+                words.append(word)
+        return " ".join(words)
 
     def block(self, box, kind="line", *, text=None, story=None, scale=1, fill=None,
               color=None, direction="rtl", weight=400, decoration=None):
@@ -535,7 +538,9 @@ def forms_letters(p, area):
 def programmes(p, area):
     kind = p.draw("programme_kind", ("programme", "menu", "price_list", "timetable"))
     p.title(area.band(0, 2.3 * p.line))
-    for j, lane in enumerate(p.columns(area.band(p.line * 2.6, area.h - p.line * 2.6), p.pick((2, 3)))):
+    note = min(4.7 * p.line, area.h * .23)
+    blocks = area.band(2.6 * p.line, area.h - 3.05 * p.line - note)
+    for j, lane in enumerate(p.columns(blocks, p.pick((2, 3)))):
         y = 0
         while y + p.line * 2 < lane.h:
             if y == 0 or int(y / (1.55 * p.line)) % 5 == 0:
@@ -547,6 +552,7 @@ def programmes(p, area):
             p.block(lane.band(y, 1.36 * p.line), "programme_line",
                     text=f"{p.take(2).strip('.,')}    {number}", scale=.86)
             y += p.line * p.rng.uniform(1.40, 1.97)
+    p.story([area.band(area.h - note, note)], kind="programme_note", scale=.80)
 
 
 def dialogue_glossary(p, area):

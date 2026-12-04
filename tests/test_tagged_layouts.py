@@ -18,6 +18,12 @@ def test_pdf_object_assignment_checks_exact_line_before_tolerance():
         _line_at(5, 10.1, lines)
 
 
+def test_fixed_labels_skip_standalone_punctuation():
+    layout = Layout(0, ["---", ";", "כותרת", "תיעוד."])
+    assert layout.take(2) == "כותרת תיעוד."
+    assert layout.cursor == 4
+
+
 def test_pilot_families_and_frames():
     words = "קבוצת מדידה תיעדה קטע משביל הניסיון והשאירה מפה בקצה הדרך.".split() * 1100
     counts = Counter()
