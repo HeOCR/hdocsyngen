@@ -20,6 +20,7 @@ dependencies = []
 [project.optional-dependencies]
 test = ["pytest>=8", "python-bidi==0.6.12"]
 fonts = ["fonttools==4.68.0"]
+tagged = ["playwright==1.58.0", "pypdf==7.1.1", "pypdfium2==5.15.2", "pillow>=11", "fonttools==4.68.0"]
 pdf = ["pdfminer.six==20260107", "pypdfium2==5.15.2", "numpy>=2", "pillow>=11"]
 readback = ["PyMuPDF==1.27.2.3", "python-bidi==0.6.12"]
 # layer faults (PR 3): an invisible text layer over outlined or rasterised producer pages; Ghostscript must be on PATH
