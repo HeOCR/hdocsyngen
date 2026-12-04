@@ -6,6 +6,21 @@ from bisect import bisect_right
 from io import BytesIO
 
 
+def _line_at(x, y, lines):
+    candidates = [(index, box) for _, index, box in lines
+                  if box[0] - 1 <= x <= box[2] + 1 and box[1] - 1 <= y <= box[3] + 1]
+    if len(candidates) > 1:
+        # A glyph in a tight row can enter a neighbouring line's tolerance.
+        # Prefer its actual line box before checking rank order independently.
+        inside = [item for item in candidates if item[1][0] <= x <= item[1][2]
+                  and item[1][1] <= y <= item[1][3]]
+        if len(inside) == 1:
+            return inside[0][0]
+    if len(candidates) == 1:
+        return candidates[0][0]
+    raise ValueError(f"text object center ({x:.1f}, {y:.1f}) matches DOM lines {[i for i, _ in candidates]}")
+
+
 def _order(raw, page):
     tree = raw.FPDF_StructTree_GetForPage(page.raw)
     if not tree:
@@ -82,11 +97,8 @@ def verify_pdf(pdf, expected, allowed_fonts, paper):
                     empty += 1
                     continue  # Chrome emits space-only drawing calls for justified lines
                 x, y = (left + right) / 2, height - (bottom + top) / 2
-                candidates = [index for _, index, box in lines[bisect_right(tops, y - reach - 1):bisect_right(tops, y + 1)]
-                              if box[0] - 1 <= x <= box[2] + 1 and box[1] - 1 <= y <= box[3] + 1]
-                if len(candidates) != 1:
-                    raise ValueError(f"text object {i} center ({x:.1f}, {y:.1f}) matches DOM lines {candidates}")
-                assigned[candidates[0]].add(ranks[mcid])
+                near = lines[bisect_right(tops, y - reach - 1):bisect_right(tops, y + 1)]
+                assigned[_line_at(x, y, near)].add(ranks[mcid])
             for i, tagged in enumerate(assigned):
                 if not tagged or i and min(tagged) <= max(assigned[i - 1]):
                     raise ValueError(f"tags are missing or out of DOM order at line {i + 1}")

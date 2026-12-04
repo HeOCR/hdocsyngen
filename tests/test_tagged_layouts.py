@@ -3,8 +3,19 @@ from collections import Counter
 from hashlib import sha256
 import random
 
+import pytest
+
 from hdocsyngen.tagged_layouts import FAMILIES, UNSEEN, Layout, clean_words
 from hdocsyngen.tagged_pages import Corpus
+from hdocsyngen.tagged_pdf import _line_at
+
+
+def test_pdf_object_assignment_checks_exact_line_before_tolerance():
+    lines = [(0, 0, (0, 0, 10, 10)), (10.2, 1, (0, 10.2, 10, 20))]
+    assert _line_at(5, 9.5, lines) == 0
+    assert _line_at(5, 10.5, lines) == 1
+    with pytest.raises(ValueError, match=r"matches DOM lines \[0, 1\]"):
+        _line_at(5, 10.1, lines)
 
 
 def test_pilot_families_and_frames():

@@ -230,8 +230,13 @@ async ({blocks, stories, prose, justify, indent, hyphenate}) => {
       if (lines && lines.length && (block.story !== null || flow.at === flow.words.length)) break;
       scale -= .07;
     }
-    if (!lines || !lines.length || scale < .64)
-      throw Error('text does not fit ' + block.id);
+    if (!lines || !lines.length || scale < .64) {
+      // Keep an indivisible fixed label or passage in a shallow frame.
+      // The measured run is narrowed below if it is wider than its box.
+      if (block.story !== null) throw Error('text does not fit ' + block.id);
+      scale = Math.min(1, block.h / block.line);
+      lines = [{text: block.text, pad: 0, gap: 0, stretched: false}];
+    }
     if (block.story !== null) {
       const before = flows[block.story];
       if (before.last) breaks.push({from: before.last, to: block.id,
@@ -274,8 +279,15 @@ async ({blocks, stories, prose, justify, indent, hyphenate}) => {
       ink = range.getBoundingClientRect();
       if (overflowing()) {
         const style = getComputedStyle(line);
-        const available = box.width - parseFloat(style.paddingInlineStart) - 1.5;
-        line.style.fontSize = (parseFloat(style.fontSize) * available / ink.width) + 'px';
+        const pad = parseFloat(style.paddingInlineStart);
+        const available = box.width - pad - 1.5;
+        const width = Math.min(ink.width, available);
+        const scale = width / ink.width;
+        const left = style.direction === 'rtl' ? box.right - pad - width : box.left + pad;
+        // Scale the browser's measured run. Changing the font size can
+        // change its metrics again, especially for a fallback glyph.
+        line.style.transformOrigin = 'left center';
+        line.style.transform = `translateX(${left - box.left - (ink.left - box.left) * scale}px) scaleX(${scale})`;
         ink = range.getBoundingClientRect();
       }
     }

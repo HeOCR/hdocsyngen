@@ -517,7 +517,7 @@ def forms_letters(p, area):
     p.title(area.band(4.75 * p.line, 1.5 * p.line), kind="subject", scale=1.2)
     bottom = area.h - 2.45 * p.line
     start = 6.45 * p.line
-    reserve = 3.1 * p.line if mode == "form" else p.line
+    reserve = min(6.8 * p.line, (bottom - start) * .28) if mode == "form" else p.line
     work = area.band(start, bottom - start - reserve)
     if mode == "letter":
         if p.rng.randrange(3) == 0 and work.h >= 6 * p.line:
@@ -526,7 +526,8 @@ def forms_letters(p, area):
             p.story([work])
     else:
         form_fields(p, work)
-        p.story([area.band(bottom - 2.75 * p.line, 2.38 * p.line)], kind="form_note", scale=.77)
+        p.story([area.band(bottom - reserve + .28 * p.line, reserve - .63 * p.line)],
+                kind="form_note", scale=.77)
     signers = p.draw("signers", (1, 2, 3))
     for i, lane in enumerate(p.columns(area.band(bottom, 2.4 * p.line), signers, rules=False)):
         p.block(lane, "signature", text=f"צוות רובע {100 + (p.ordinal + i) % 900}", scale=.91, weight=700)
