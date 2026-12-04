@@ -26,22 +26,37 @@ CHROME_FLAGS = ("--disable-background-networking", "--disable-component-update",
 class Corpus:
     """Disjoint windows of a pinned release, indexed once for random access."""
 
-    def __init__(self, source, digest):
+    def __init__(self, source, digest, index=None):
         self.source = source
+        if index is not None:
+            data = json.loads(index.read_text(encoding="utf-8"))
+            if (data["sha256"], data["size"], data["window"]) != (digest, source.stat().st_size, WINDOW):
+                raise ValueError("Corpus index does not match the pinned input")
+            self.offsets = data["offsets"]
+        else:
+            self.offsets = self._index(source, digest)
+        if not self.offsets:
+            raise ValueError(f"prose source must have more than {WINDOW} lines")
+        self.stride = next(i for i in range(617, 900) if gcd(i, len(self.offsets)) == 1)
+
+    @staticmethod
+    def _index(source, digest):
         with source.open("rb") as stream:
             if file_digest(stream, "sha256").hexdigest() != digest:
                 raise ValueError("Corpus SHA-256 differs from the pinned text")
             stream.seek(0)
             offset = 0
-            self.offsets = []
+            offsets = []
             for i, line in enumerate(stream):
                 if i % WINDOW == 0:
-                    self.offsets.append(offset)
+                    offsets.append(offset)
                 offset += len(line)
-        self.offsets.pop()  # last window may be incomplete
-        if not self.offsets:
-            raise ValueError(f"prose source must have more than {WINDOW} lines")
-        self.stride = next(i for i in range(617, 900) if gcd(i, len(self.offsets)) == 1)
+        return offsets[:-1]  # last window may be incomplete
+
+    def write_index(self, path, digest):
+        with path.open("x", encoding="utf-8") as out:
+            json.dump({"sha256": digest, "size": self.source.stat().st_size,
+                       "window": WINDOW, "offsets": self.offsets}, out)
 
     def words(self, ordinal):
         if not 0 <= ordinal < len(self.offsets):
@@ -114,16 +129,21 @@ async ({blocks, stories, prose, justify, indent, hyphenate}) => {
   const flows = stories.map(text => ({words: text === null ? prose : text.trim().split(/\s+/),
                                       at: 0, tail: '', paragraph: true, stops: 0}));
   let proseAt = 0;
+  const weights = blocks.map(b => b.story !== null && stories[b.story] === null
+                              ? Math.max(1, b.w * b.h / (b.line * b.size)) : 0);
+  const fullWeight = weights.reduce((a, b) => a + b, 0);
+  let proseWeight = fullWeight;
+  let sharedSlots = weights.filter(x => x > 0).length;
   const breaks = [];
   const remaining = stories.map((_, i) => blocks.filter(block => block.story === i).length);
   const widths = {};
-  function compose(block, flow, size, pitch, limit, continues) {
+  function compose(block, flow, size, pitch, limit, continues, until) {
     context.font = block.weight + ' ' + size + 'px ' + (block.dir === 'ltr' ? 'Latin' : 'Hebrew');
     context.direction = block.dir;
     const measuring = text => context.measureText(text).width;
     const result = [];
     let y = 0;
-    for (let n = 0; n < limit && (flow.tail || flow.at < flow.words.length); n++) {
+    for (let n = 0; n < limit && (flow.tail || flow.at < until); n++) {
       const inFlow = block.story !== null;
       const gap = n && inFlow && flow.paragraph && !indent ? .27 * pitch : 0;
       if (y + pitch + gap > block.h + .04) break;
@@ -131,7 +151,7 @@ async ({blocks, stories, prose, justify, indent, hyphenate}) => {
       const pad = inFlow && indent && flow.paragraph ? size * .75 : 0;
       const width = block.w - pad - 1.7;
       const words = [];
-      while (flow.tail || flow.at < flow.words.length) {
+      while (flow.tail || flow.at < until) {
         const word = flow.tail || flow.words[flow.at];
         let trial = [...words, word].join(' ');
         if (measuring(trial) <= width) {
@@ -163,7 +183,7 @@ async ({blocks, stories, prose, justify, indent, hyphenate}) => {
         break;
       }
       result.push({text: words.join(' '), pad, gap, stretched: inFlow && justify && words.length > 2
-                   && !flow.paragraph && (flow.tail || flow.at < flow.words.length)});
+                   && !flow.paragraph && (flow.tail || flow.at < until)});
     }
     if (continues && hyphenate && result.length && !flow.tail && !flow.paragraph) {
       const last = result.at(-1);
@@ -182,18 +202,31 @@ async ({blocks, stories, prose, justify, indent, hyphenate}) => {
     }
     return result;
   }
-  for (const block of blocks) {
+  for (const [index, block] of blocks.entries()) {
     if (block.story === null && !block.text) continue;
     const parent = document.getElementById(block.id);
     const continues = block.story !== null && --remaining[block.story] > 0;
     const shared = block.story !== null && stories[block.story] === null;
     if (shared && !flows[block.story].last) flows[block.story].at = proseAt;
+    let budget = null;
+    if (shared) {
+      sharedSlots--;
+      const start = flows[block.story].at;
+      const left = prose.length - start;
+      if (sharedSlots && left * 3.0 < proseWeight * 1.25) {
+        const tail = sharedSlots * 5;
+        budget = start + Math.min(Math.max(7, Math.floor((left - tail) * weights[index] / proseWeight)), left - tail);
+      } else if (sharedSlots) {
+        budget = prose.length - sharedSlots * 5;
+      }
+      proseWeight -= weights[index];
+    }
     let lines, scale = 1, flow;
     while (scale >= .64) {
       const limit = Math.max(1, Math.floor((block.h + .02) / (block.line * scale)));
       flow = block.story === null ? {words: block.text.trim().split(/\s+/), at: 0, tail: '', paragraph: true, stops: 0}
                                   : {...flows[block.story]};
-      lines = compose(block, flow, block.size * scale, block.line * scale, limit, continues);
+      lines = compose(block, flow, block.size * scale, block.line * scale, limit, continues, budget ?? flow.words.length);
       if (lines && lines.length && (block.story !== null || flow.at === flow.words.length)) break;
       scale -= .07;
     }
@@ -206,7 +239,7 @@ async ({blocks, stories, prose, justify, indent, hyphenate}) => {
       flows[block.story] = {...flow, last: block.id};
       if (shared && !continues) {
         const end = prose.slice(flow.at, flow.at + 24).findIndex(word => /[.!?]$/.test(word));
-        proseAt = flow.at + (end < 0 ? 3 : end + 1);
+        proseAt = Math.min(flow.at + (end < 0 ? 3 : end + 1), prose.length - sharedSlots * 5);
       }
     }
     parent.style.fontSize = (block.size * scale) + 'px';
@@ -293,7 +326,8 @@ def render_one(page, layout, font, latin, output, args, version, window):
         raise ValueError(f"DOM line fell outside the print page {layout.ordinal}: "
                          f"x={min(b[0] for b in data['boxes']):.2f}–{max(b[2] for b in data['boxes']):.2f}")
     pdf = page.pdf(prefer_css_page_size=True, print_background=True, tagged=True)
-    verification = verify_pdf(pdf, data.pop("boxes"), {font["postscript"], latin["postscript"]})
+    verification = verify_pdf(pdf, data.pop("boxes"), {font["postscript"], latin["postscript"]},
+                              (layout.width, layout.height))
     dest = output / path
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(pdf)
@@ -314,6 +348,8 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--corpus", required=True, type=Path)
     parser.add_argument("--corpus-sha256", default=CORPUS_SHA256)
+    parser.add_argument("--corpus-index", type=Path, help="shared index from an already verified corpus")
+    parser.add_argument("--error-log", type=Path, help="continue a batch and report failed ordinals here")
     parser.add_argument("--font-manifest", required=True, type=Path)
     parser.add_argument("--fonts-guard", required=True, type=Path)
     parser.add_argument("--chrome", type=Path)
@@ -324,7 +360,7 @@ def main():
     args = parser.parse_args()
     if args.count < 1 or args.first < 0 or args.cases and len(set(args.cases)) != len(args.cases):
         parser.error("expected positive count, nonnegative first ordinal, and distinct cases")
-    corpus = Corpus(args.corpus, args.corpus_sha256)
+    corpus = Corpus(args.corpus, args.corpus_sha256, args.corpus_index)
     bank = fonts(args.font_manifest, _guard(args.fonts_guard))
     latin = next(item for item in bank if item["family"] == "Arimo")
     args.output.mkdir(parents=True, exist_ok=True)
@@ -340,13 +376,19 @@ def main():
             version = session.send("Browser.getVersion")["product"]
             with (args.output / "pages.jsonl").open("x", encoding="utf-8") as manifest:
                 for ordinal in cases:
-                    window, words = corpus.words(ordinal)
-                    layout = layouts.Layout(ordinal, words).build()
+                    family = layouts.FAMILIES[ordinal % len(layouts.FAMILIES)]
                     font = bank[ordinal % len(bank)]
                     try:
+                        window, words = corpus.words(ordinal)
+                        layout = layouts.Layout(ordinal, words).build()
                         row = render_one(page, layout, font, latin, args.output, args, version, window)
                     except Exception as error:
-                        raise RuntimeError(f"render failed for {ordinal} ({layout.family}, {font['family']})") from error
+                        if args.error_log is None:
+                            raise RuntimeError(f"render failed for {ordinal} ({family}, {font['family']})") from error
+                        with args.error_log.open("a", encoding="utf-8") as failed:
+                            failed.write(json.dumps({"ordinal": ordinal, "family": family,
+                                                     "error": str(error)[:500]}, ensure_ascii=False) + "\n")
+                        continue
                     manifest.write(json.dumps(row, ensure_ascii=False) + "\n")
                     manifest.flush()
             if session.send("Browser.getVersion")["product"] != version:

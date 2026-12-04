@@ -66,3 +66,13 @@ source for debugging and visual comparison.
 Articles, sidebars, and dialogue and glossary pages are written under
 `unseen/`. The other families go under `train/`. Mixed pages draw only from
 training families so the unseen layouts also stay separate there.
+
+The scaled layout recipe uses actual A4, ISO B5, A5 and 11×17 inch tabloid
+paper. It draws body type from 8 to 13 points. Some secondary text and mixed
+regions use smaller type. About one fifth of pages have a table or form.
+Tables vary their ruling, row and column counts and use multiline cells,
+empty cells, two-line headings and sum rows. Forms vary their field layouts
+and can include a checklist. Bilingual pages include at least eight parallel
+passages per language, with a third mode that alternates languages.
+Numbered sections can have margin notes. The short text beside prose can
+be an address, contact block or list of fictional group names.

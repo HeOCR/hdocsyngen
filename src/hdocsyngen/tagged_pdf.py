@@ -34,7 +34,7 @@ def _order(raw, page):
     return {mcid: rank for rank, mcid in enumerate(ids)}
 
 
-def verify_pdf(pdf, expected, allowed_fonts):
+def verify_pdf(pdf, expected, allowed_fonts, paper):
     """Check every text object has a tag, and geometry agrees with each ordered DOM line."""
     from pypdf import PdfReader
     import pypdfium2 as pdfium
@@ -56,7 +56,10 @@ def verify_pdf(pdf, expected, allowed_fonts):
             raise ValueError("expected one tagged PDF page")
         page = document[0]
         try:
-            height = page.get_height() * 4 / 3
+            dimensions = page.get_size()
+            if any(abs(actual - pixels * .75) > 1 for actual, pixels in zip(dimensions, paper, strict=True)):
+                raise ValueError(f"PDF paper size {dimensions} does not match the requested size")
+            height = dimensions[1] * 4 / 3
             ranks = _order(raw, page)
             lines = sorted((box[1], i, box) for i, box in enumerate(expected))
             tops = [line[0] for line in lines]
@@ -93,7 +96,8 @@ def verify_pdf(pdf, expected, allowed_fonts):
             finally:
                 textpage.close()
             return {"text_objects": count, "dom_lines": len(assigned), "marked_ids": len(ranks),
-                    "space_objects": empty, "hebrew_characters": letters, "fonts": sorted(fonts)}
+                    "space_objects": empty, "hebrew_characters": letters, "fonts": sorted(fonts),
+                    "size_pt": dimensions}
         finally:
             page.close()
     finally:

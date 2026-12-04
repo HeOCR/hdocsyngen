@@ -12,7 +12,19 @@ FAMILIES = (
     "programmes", "dialogue_glossary", "bilingual", "mixed",
 )
 UNSEEN = frozenset(("articles", "sidebar", "dialogue_glossary"))
-PAPER = {"A4": (794, 1122), "B5": (665, 945), "A5": (559, 793), "tabloid_scaled": (731, 1016)}
+def _mm(w, h):
+    return w * 96 / 25.4, h * 96 / 25.4
+
+
+PAPER = {"A4": _mm(210, 297), "B5": _mm(176, 250), "A5": _mm(148, 210), "tabloid": (11 * 96, 17 * 96)}
+EXTRA_GRID = ("two_columns", "three_four_columns", "spanning_headlines", "middle_heading", "footnotes", "programmes")
+
+
+def supplemental_grid(ordinal, family):
+    block = ordinal // len(FAMILIES)
+    rng = random.Random(81129 + block)
+    chosen = rng.sample(EXTRA_GRID, 1 + (block % 4 == 3))
+    return ("table" if (block + chosen.index(family)) % 3 else "form") if family in chosen else None
 PALETTES = (("#1c354c", "#d8e5e9"), ("#49335c", "#eaded6"), ("#2b483a", "#d1e7d9"), ("#5c3932", "#f3e7ce"))
 
 
@@ -43,7 +55,7 @@ class Layout:
         self.family = family or FAMILIES[ordinal % len(FAMILIES)]
         self.paper = self.pick(tuple(PAPER))
         self.width, self.height = PAPER[self.paper]
-        self.size = self.rng.uniform(12.9, 18.4)
+        self.size = self.rng.uniform(8, 13) * 4 / 3
         self.leading = self.rng.uniform(1.20, 1.52)
         self.line = self.leading * self.size
         self.gutter = self.rng.uniform(.60, 3)
@@ -57,6 +69,7 @@ class Layout:
         self.stories = []
         self.ambiguities = []
         self.choices = []
+        self.features = set()
         self.words = words
         self.cursor = 0
 
@@ -89,7 +102,10 @@ class Layout:
                             "color": color, "dir": direction, "weight": weight, "decoration": decoration})
         return key
 
-    def title(self, box, *, kind="headline", scale=1.42, words=4):
+    def rule(self, x, y, width, height=.85):
+        self.block(Box(x, y, width, height), "rule", fill="#657178")
+
+    def title(self, box, *, kind="headline", scale=1.55, words=4):
         return self.block(box, kind, text=self.take(words).strip(".,;:-"), scale=scale, weight=700)
 
     def story(self, frames, *, kind="body", scale=1, words=None, color=None, direction="rtl"):
@@ -128,31 +144,40 @@ class Layout:
         if self.furniture:
             self.title(inner.band(0, self.line), kind="running_header", scale=.76)
         content = inner.band(furniture, inner.h - 2 * furniture)
-        globals()[self.family](self, content)
+        extra = supplemental_grid(self.ordinal, self.family)
+        if extra:
+            cut = content.h * self.rng.uniform(.49, .64)
+            gap = self.line
+            globals()[self.family](self, content.band(0, cut))
+            supplement = content.band(cut + gap, content.h - cut - gap)
+            (table_grid if extra == "table" else form_fields)(self, supplement)
+        else:
+            globals()[self.family](self, content)
         if self.furniture:
             self.block(inner.band(inner.h - self.line, self.line), "footer",
                        text=f"{self.take(3).strip('.,')}    {self.ordinal + 1}", scale=.77)
         return self
 
     def parameters(self):
-        return {"paper": self.paper, "size_px": [self.width, self.height], "type_px": round(self.size, 3),
+        return {"paper": self.paper, "size_px": [self.width, self.height], "type_pt": round(self.size * .75, 3), "type_px": round(self.size, 3),
                 "leading": round(self.leading, 3), "gutter_in_lines": round(self.gutter, 3),
                 "gutter_rule": self.ruling, "justify": self.justified, "paragraph_indent": self.indent,
                 "try_hyphenation": self.hyphenate, "running_furniture": self.furniture,
-                "choices": self.choices, "boxes": [{k: b[k] for k in ("id", "x", "y", "w", "h")}
+                "choices": self.choices, "features": sorted(self.features), "boxes": [{k: b[k] for k in ("id", "x", "y", "w", "h")}
                                                     for b in self.blocks]}
 
 
 def margin_notes(p, area):
     side = p.draw("note_side", ("right", "left", "both"))
     note_width = area.w * p.rng.uniform(.14, .22)
-    separation = p.line * p.rng.uniform(.65, 1.6)
+    numbered = p.draw("numbered_sections", (True, False))
+    separation = p.line * p.rng.uniform(.60, 1.6)
     left = note_width + separation if side in ("left", "both") else 0
     right = note_width + separation if side in ("right", "both") else 0
     body = area.slice(left, area.w - left - right)
     p.title(body.band(0, 2.2 * p.line))
     y = 2.5 * p.line
-    count = min(4, max(2, round((area.h - y) / (12 * p.line))))
+    count = min(7 if numbered else 4, max(2, round((area.h - y) / ((8 if numbered else 12) * p.line))))
     row = (area.h - y) / count
     for i in range(count):
         height = p.draw("note_lines", (1, 2, 3, 4)) * .8 * p.line + .12
@@ -161,7 +186,14 @@ def margin_notes(p, area):
         if right and (side != "both" or i != 1):
             right_id = p.story([area.slice(area.w - note_width, note_width).band(y + offset, height)],
                                kind="right_note", scale=.8)[0]
-        body_id = p.story([body.band(y, row - p.line * .8)])[0]
+        if numbered:
+            num_width = 1.9 * p.size
+            p.block(body.slice(body.w - num_width, num_width).band(y, p.line), "section_number",
+                    text=f"{i + 1}.", scale=.91, weight=700)
+            content = body.slice(0, body.w - num_width - .24 * p.line)
+        else:
+            content = body
+        body_id = p.story([content.band(y, row - p.line * .83)])[0]
         if right_id:
             p.note((right_id, body_id), "right note before paragraph")
         if left and (side != "both" or i != 0):
@@ -170,8 +202,40 @@ def margin_notes(p, area):
         y += row
 
 
+def short_beside(p, area):
+    """Give a plain block of short lines a place next to a much longer reading."""
+    kind = p.draw("short_block", ("address_block", "contact_block", "name_list"))
+    edge = p.draw("short_block_side", ("right", "left"))
+    gap = p.line * p.rng.uniform(.6, 2.4)
+    width = area.w * p.rng.uniform(.22, .34)
+    short = area.slice(0 if edge == "left" else area.w - width, width)
+    long = area.slice(width + gap if edge == "left" else 0, area.w - width - gap)
+    body = p.story([long])
+    y = min(area.h * p.rng.uniform(.05, .37), area.h - 5.5 * p.line)
+    y = max(0, y)
+    n = min(int((area.h - y) / p.line), p.rng.randint(4, 9))
+    roles = ("צוות תיעוד", "קבוצת שדה", "צוות הדרכה", "ועדת מעקב", "קבוצת מדידה")
+    if kind == "address_block":
+        items = [f"רובע דוגמה {p.ordinal + 501}", f"דרך תיעוד {p.rng.randint(12, 86)}",
+                 f"שער {p.rng.randint(2, 9)}", f"תא תרגיל {p.ordinal + 17}"]
+    elif kind == "contact_block":
+        items = [f"קו בירור {p.ordinal + 501}", f"שלוחה {p.rng.randint(111, 800)}",
+                 "כתובת דוגמה", "example.com", f"שעות {p.rng.randint(8, 11)}:00"]
+    else:
+        # Fictional group names without personal names or addresses.
+        items = [f"{p.pick(roles)} {p.rng.randint(12, 979)}" for _ in range(n)]
+    title = p.title(short.band(y, p.line), kind=kind, words=2, scale=.81)
+    follow = [p.block(short.band(y + (i + 1) * p.line, p.line), kind, text=line,
+                      direction="ltr" if line == "example.com" else "rtl", scale=.78)
+              for i, line in enumerate(items[:max(0, n - 1)])]
+    p.note((*body, title, *follow), "short block after the main reading")
+
+
 def two_columns(p, area):
-    p.story(p.columns(area, 2))
+    if p.rng.randrange(5) == 0:
+        short_beside(p, area)
+    else:
+        p.story(p.columns(area, 2))
 
 
 def three_four_columns(p, area):
@@ -202,8 +266,10 @@ def articles(p, area):
         for i in range(count):
             p.heading_and_body(area.band(i * (height + 1.1 * p.line), height), p.pick((1, 2)))
     elif arrangement == "adjacent":
-        for column in p.columns(area, count):
-            p.heading_and_body(column, 1)
+        phase = p.draw("adjacent_baselines", (0, .5))
+        for i, column in enumerate(p.columns(area, count)):
+            offset = (i % 2) * phase * p.line
+            p.heading_and_body(column.band(offset, column.h - offset), 1)
     else:
         upper = area.h * .43
         gap = p.line
@@ -299,62 +365,171 @@ def footnotes(p, area):
                 text=f"{i + 1}. {p.take(p.pick((10, 17, 24)))}", scale=.73)
 
 
+def table_grid(p, area):
+    p.features.add("table")
+    count = p.rng.randint(2, max(2, min(7, int(area.w / 48))))
+    rows = p.rng.randint(3, max(3, min(15, int(area.h / 13) - 1)))
+    ruling = p.pick(("grid", "horizontal", "none"))
+    total_row = p.rng.random() < .62
+    header_lines = p.pick((1, 2, 2))
+    lengths = [[header_lines] * count]
+    for i in range(1, rows):
+        lines = [p.pick((0, 1, 1, 1, 2, 3, 4)) if i < rows - 1 or not total_row else 1
+                 for _ in range(count)]
+        lines[0] = max(1, lines[0])
+        lengths.append(lines)
+    # Reduce line counts in a short panel before reducing type size.
+    budget = max(rows, int(area.h / 8.3 - .31 * rows))
+    while sum(map(max, lengths)) > budget:
+        i = max(range(rows), key=lambda j: max(lengths[j]))
+        cap = max(lengths[i]) - 1
+        lengths[i] = [min(n, cap) for n in lengths[i]]
+    units = sum(map(max, lengths)) + .31 * rows
+    pitch = min(p.line * .84, area.h / units)
+    style = pitch / p.line
+    gap = max(1.5, min(p.line * .42, area.w / (count * 8)))
+    weights = [p.rng.uniform(.79, 1.22) for _ in range(count)]
+    width = area.w - gap * (count - 1)
+    lanes = []
+    edge = area.x + area.w
+    for weight in weights:
+        cell = width * weight / sum(weights)
+        edge -= cell
+        lanes.append((edge, cell))
+        edge -= gap
+    y = 0.0
+    sums = [0] * count
+    numeric = [j > 0 and p.rng.random() < .8 for j in range(count)]
+    numeric[-1] = True
+    for i, line_counts in enumerate(lengths):
+        height = (max(line_counts) + .31) * pitch
+        row = area.band(y, height)
+        is_total = total_row and i == rows - 1
+        if i == 0 and p.pick((True, False)) or is_total:
+            p.block(row, "table_shade", fill=p.pale)
+        if ruling != "none":
+            p.rule(area.x, row.y, area.w)
+        for j, ((x, cell_width), line_count) in enumerate(zip(lanes, line_counts, strict=True)):
+            for line in range(line_count):
+                if is_total:
+                    value = "סך הכול" if j == 0 else f"{sums[j]:,}" if numeric[j] else ""
+                elif i and numeric[j]:
+                    number = p.rng.randrange(7, 4800)
+                    value = f"{number:,}"
+                    sums[j] += number
+                else:
+                    value = p.take(p.pick((1, 1, 2))).strip(".,;:")
+                if value:
+                    p.block(Box(x + 1, row.y + (.14 + line) * pitch, cell_width - 2, pitch + .03),
+                            "table_header" if not i else "table_total" if is_total else "table_cell",
+                            text=value, scale=style, weight=700 if not i or is_total else 400)
+        y += height
+    if ruling != "none":
+        p.rule(area.x, area.y + y, area.w)
+    if ruling == "grid":
+        for x in [area.x, area.x + area.w - .85, *(left - gap / 2 for left, _ in lanes[:-1])]:
+            p.rule(x, area.y, .85, y)
+    p.choices.append(["table", {"rows": rows, "columns": count, "rules": ruling, "cell_lines": lengths,
+                                "header_lines": max(lengths[0]), "sum_row": total_row}])
+
+
 def tables_lists(p, area):
-    mode = p.draw("table_or_list", ("span_table", "column_table", "span_list", "column_list"))
-    top = area.h * .36
-    middle = area.h * .29
+    round_no = p.ordinal // len(FAMILIES)
+    table = round_no % 4 != 3 or p.family == "mixed" and p.pick((True, False))
+    span = p.draw("span_columns", (True, True, False))
+    p.choices.append(["table_or_list", "table" if table else "list"])
+    top = area.h * p.rng.uniform(.16, .29)
+    middle = area.h * p.rng.uniform(.43, .53)
     cols = p.columns(area, 2, rules=False)
     p.story([lane.band(0, top - .55 * p.line) for lane in cols])
-    target = area if mode.startswith("span") else cols[0]
-    strip = target.band(top, middle)
-    if mode.endswith("table"):
-        entries = p.draw("table_rows", (4, 5, 6))
-        pitch = min(strip.h / entries, p.line * 1.67)
-        for row_num in range(entries):
-            row = strip.band(row_num * pitch, pitch)
-            if p.ruling or row_num == 0:
-                p.block(row, "row_background", fill=p.pale if row_num == 0 or row_num % 2 else "#f5f6f7")
-            for j, cell in enumerate(p.columns(row.inset(p.line * .12), 3, rules=False, gutter=.62, equal=True)):
-                text = p.take(1) if row_num == 0 or j == 0 else f"{p.rng.randrange(100, 9200):,}"
-                p.block(cell, "table_cell", text=text, scale=.77, weight=700 if row_num == 0 else 400)
+    strip = (area if span else cols[0]).band(top, middle)
+    if table:
+        table_grid(p, strip)
     else:
-        n = p.draw("list_length", (4, 5, 6))
+        n = p.draw("list_length", (4, 5, 6, 8, 10))
         for i in range(n):
-            p.block(strip.band(i * strip.h / n, strip.h / n), "list_item",
-                    text=f"{i + 1}. {p.take(p.pick((2, 3, 4)))}", scale=.9)
-    if mode.startswith("column"):
+            row = strip.band(i * strip.h / n, strip.h / n)
+            p.block(row, "list_item", text=f"{i + 1}. {p.take(p.pick((2, 3, 4)))}", scale=min(.9, row.h / p.line))
+    if not span:
         p.story([cols[1].band(top, middle)])
     y = top + middle + p.line * .65
     p.story([lane.band(y, lane.h - y) for lane in cols])
 
 
+def form_fields(p, area):
+    p.features.add("form")
+    groups = p.draw("fields_per_row", (2, 3))
+    alignment = p.draw("field_labels", ("above", "beside", "mixed"))
+    use_boxes = p.draw("tick_list", (True, True, False))
+    check_height = min(3.4 * p.line, area.h * .24) if use_boxes else 0
+    work = area.band(0, area.h - check_height)
+    n = max(3, min(p.rng.randint(6, 12), int(work.h / (p.line * 1.8))))
+    height = work.h / n
+    empties = 0
+    for i in range(n):
+        row = work.band(i * height, height)
+        if i % 2 == 0 and p.ruling:
+            p.block(row, "form_fill", fill=p.pale)
+        for j, cell in enumerate(p.columns(row.inset(min(.12 * p.line, height * .08)), groups,
+                                           rules=False, equal=True)):
+            label = p.take(p.pick((1, 2, 2))).strip(".,;:")
+            filled = p.rng.random() >= .19
+            empties += not filled
+            value = str(p.rng.randrange(102, 9900)) if p.rng.random() < .59 else p.take(2).strip(".,;:")
+            above = alignment == "above" or alignment == "mixed" and (i + j) % 2 == 0
+            if above:
+                upper = cell.band(0, cell.h * .47)
+                lower = cell.band(cell.h * .49, cell.h * .47)
+            else:
+                upper = cell.slice(cell.w * .48, cell.w * .52)
+                lower = cell.slice(0, cell.w * .46)
+            p.block(upper, "form_label", text=label, scale=min(.83, upper.h / p.line))
+            if filled:
+                p.block(lower, "form_value", text=value, scale=min(.83, lower.h / p.line))
+            else:
+                p.rule(lower.x, lower.y + lower.h - 1.7, lower.w)
+    if use_boxes:
+        y = work.h + .16 * p.line
+        check_pitch = (check_height - .16 * p.line) / 3
+        for i in range(3):
+            width = .55 * check_pitch
+            x = area.x + area.w - width
+            top = area.y + y + i * check_pitch
+            for left, upper, across, down in ((x, top, width, .9), (x, top + width, width, .9),
+                                              (x, top, .9, width), (x + width, top, .9, width)):
+                p.rule(left, upper, across, down)
+            if p.rng.random() < .35:
+                p.block(Box(x + 1.4, top + 1.4, width - 1.7, width - 1.7), "ticked", fill=p.dark)
+            p.block(Box(area.x, top - .02, area.w - width - .51 * p.line, check_pitch),
+                    "checkbox_label", text=p.take(p.pick((3, 4, 5))).strip(".,;:"),
+                    scale=min(.79, check_pitch / p.line))
+    p.choices.append(["form", {"empty_fields": empties, "rows": n}])
+
+
 def forms_letters(p, area):
-    mode = p.draw("form_or_letter", ("letter", "form"))
+    mode = "form" if (p.ordinal // len(FAMILIES)) % 4 != 0 else "letter"
+    p.choices.append(["form_or_letter", mode])
     right, left = p.columns(area.band(0, 2.3 * p.line), 2, rules=False)
     p.title(right, kind="letterhead", scale=1.06, words=3)
     p.block(left, "letterhead", text=f"סימוכין {p.ordinal + 1001}", scale=.9)
-    p.block(area.band(2.7 * p.line, 3 * p.line), "address", text=f"לכבוד מחלקת רובע {p.ordinal + 10001} כיכר התיעוד {p.rng.randrange(12, 400)}",
-            scale=.86)
-    p.title(area.band(6 * p.line, 1.8 * p.line), kind="subject", scale=1.2)
-    bottom = area.h - 3.4 * p.line
-    start = 8.2 * p.line
+    p.block(area.band(2.7 * p.line, 1.85 * p.line), "address",
+            text=f"לכבוד מחלקת רובע {p.ordinal + 10001} כיכר התיעוד {p.rng.randrange(12, 400)}", scale=.86)
+    p.title(area.band(4.75 * p.line, 1.5 * p.line), kind="subject", scale=1.2)
+    bottom = area.h - 2.45 * p.line
+    start = 6.45 * p.line
     reserve = 3.1 * p.line if mode == "form" else p.line
     work = area.band(start, bottom - start - reserve)
     if mode == "letter":
-        p.story([work])
+        if p.rng.randrange(3) == 0 and work.h >= 6 * p.line:
+            short_beside(p, work)
+        else:
+            p.story([work])
     else:
-        n = max(3, min(12, int(work.h / (1.55 * p.line))))
-        for i in range(n):
-            row = work.band(i * work.h / n, work.h / n)
-            if i % 2 == 0:
-                p.block(row, "form_fill", fill=p.pale)
-            for j, cell in enumerate(p.columns(row.inset(.18 * p.line), 2, rules=False, equal=True)):
-                p.block(cell, "form_field", text=f"{p.take(2)}: {100000 + p.seed % 10000 + 10 * i + j}", scale=.87)
-        p.story([area.band(bottom - 2.7 * p.line, 2.35 * p.line)], kind="form_note", scale=.76)
+        form_fields(p, work)
+        p.story([area.band(bottom - 2.75 * p.line, 2.38 * p.line)], kind="form_note", scale=.77)
     signers = p.draw("signers", (1, 2, 3))
-    for i, lane in enumerate(p.columns(area.band(bottom, 3.2 * p.line), signers, rules=False)):
+    for i, lane in enumerate(p.columns(area.band(bottom, 2.4 * p.line), signers, rules=False)):
         p.block(lane, "signature", text=f"צוות רובע {100 + (p.ordinal + i) % 900}", scale=.91, weight=700)
-
 
 def programmes(p, area):
     kind = p.draw("programme_kind", ("programme", "menu", "price_list", "timetable"))
@@ -388,39 +563,80 @@ def dialogue_glossary(p, area):
             p.story([lane.band(y + 1.13 * p.line, pitch - 1.48 * p.line)], scale=.88)
 
 
-# Each pair is an original translation of its partner. The numeric parameters
-# mark a fictional field exercise, with no person, venue or live event.
-def translations(p):
-    pairs = [
-        ("בתרגיל מספר {n} נפתח מסלול חדש לאורך שביל הדגמה.", "In exercise {n}, a new route opened along the demonstration trail."),
-        ("ביום הראשון סימנו המשתתפים {a} נקודות על המפה.", "On the first day, the participants marked {a} points on the map."),
-        ("בכל תחנה נקבע זמן המתנה של {b} דקות.", "Each stop had a waiting time of {b} minutes."),
-        ("בסוף המסלול נבדקו השלטים, ונוספו {c} הערות קצרות.", "At the end of the route, the signs were checked and {c} brief notes were added."),
-        ("תוצאות הבדיקה נאספו בחוברת מספר {n}.", "The results of the inspection were collected in booklet {n}."),
-        ("הקבוצה תנסה את אותו מסלול שוב עם {a} תחנות במקום המסלול הארוך.", "The group will try an alternative to the long route with {a} stops."),
-        ("למשתתפים הוקצו עוד {b} דקות לעיון בסיכום.", "The participants were given another {b} minutes to review the summary."),
-    ]
-    args = {"n": p.ordinal + 1010, "a": p.rng.randrange(3, 17), "b": p.rng.randrange(7, 45), "c": p.rng.randrange(2, 12)}
-    p.rng.shuffle(pairs)
-    return tuple(" ".join(pair[i].format(**args) for pair in pairs) for i in (0, 1))
+# The paired clauses describe invented reports. The eight to eleven pairs on
+# each page vary in topic, order and facts as well as in physical placement.
+TOPICS = (
+    ("מפת השבילים", "the trail map"), ("רשימת התצוגה", "the display list"),
+    ("תכנית החצר", "the courtyard plan"), ("סדנת המדידה", "the measuring workshop"),
+    ("בדיקת התאורה", "the lighting inspection"), ("הדרכת המתנדבים", "the volunteer briefing"),
+    ("מפת הצל", "the shade map"), ("ערב ההקראה", "the reading evening"),
+    ("לוח ההפלגות", "the sailing schedule"), ("תכנית הגינה", "the garden plan"),
+    ("משמרת התצפית", "the observation shift"), ("תצוגת האוסף", "the collection display"),
+)
+PAIR_TEXT = (
+    ("בדוח {id} תיארנו את {he}. הדיון נמשך {b} דקות.", "Report {id} describes {en}. The discussion lasted {b} minutes."),
+    ("בתחנה {a} קיבלו המשתתפים {c} כרטיסים והוסיפו להם הערות.", "At stop {a}, participants received {c} cards and added notes to them."),
+    ("הלוח של יום {a} מציג {c} כניסות שונות, והכניסה הצפונית נשארה סגורה.", "The schedule for day {a} lists {c} separate entrances. The north entrance stayed closed."),
+    ("במפגש הראשון הבאנו {b} דפים. הצוות בדק כל דף לפני תחילת העבודה.", "We brought {b} sheets to the first meeting. The team checked each one before work began."),
+    ("הסיכום של {he} כולל {c} תפניות. אחת מהן תיבדק שוב.", "The summary of {en} lists {c} changes. One will be checked again."),
+    ("הקבוצה חיכתה {a} דקות בפינה המוצלת, ואז התפצלה ל-{c} צוותים.", "The group waited {a} minutes in the shade and then split into {c} teams."),
+    ("לשם השוואה, בצד המערבי נספרו {b} ארגזים ובצד המזרחי {c}.", "For comparison, we counted {b} crates on the western side and {c} on the eastern side."),
+    ("כאשר נשמע הצליל בפעם השנייה, עברו {a} משתתפים אל החדר הסמוך.", "When the sound played for the second time, {a} participants moved into the next room."),
+    ("החלק שעל {he} יופיע בעותק {id}. עותק נוסף יישאר אצל הצוות.", "The section on {en} will appear in copy {id}. The team will retain another copy."),
+    ("במשך {b} דקות נרשמו התשובות על לוח נפרד. בסוף התרוקנו {c} תאים.", "The answers went on a separate board for {b} minutes. In the end, {c} compartments were emptied."),
+    ("בחזרה השנייה נבחרו {c} דוגמאות מתוך {b}. לכולן נוסף תאריך הבדיקה.", "On the second pass, {c} of {b} examples were selected. The inspection date was added to each."),
+    ("המדידה נעצרה אחרי {b} דקות, כדי להעביר את {c} הכלים למקום יבש.", "The measurement stopped after {b} minutes so the {c} tools could be moved somewhere dry."),
+    ("השינויים שסומנו בעמוד {a} יחולו גם על {he}; נפרסם אותם בדוח {id}.", "The changes marked on page {a} also apply to {en}. We will publish them in report {id}."),
+    ("בצד האחורי הדבקנו {a} תוויות. לא היה צורך להדפיסן שוב.", "We attached {a} labels to the reverse side. They did not have to be printed again."),
+    ("נקודת המפגש הוזזה {a} מטרים. לאחר מכן הוצבו שם {c} כיסאות.", "The meeting point moved {a} metres. Afterward, {c} chairs were set up there."),
+    ("חוברת {id} כוללת {b} עמודים, ובהם תצלומים והסברים קצרים על {he}.", "Booklet {id} has {b} pages, including photographs and brief explanations of {en}."),
+    ("לקראת סיום נבדקו {a} פריטים מחדש. הממצאים הועברו אל {c} צוותים.", "Near the end, {a} items were checked again. The findings went to {c} teams."),
+    ("ברשומה {id} נשמר גם התיקון, כדי שנוכל לשחזר את סדר העבודה בעוד {a} ימים.", "Record {id} also keeps the correction so we can reconstruct the work sequence in {a} days."),
+)
+
+
+def translations(p, count):
+    pairs = []
+    for hebrew, english in p.rng.sample(PAIR_TEXT, count):
+        he, en = p.pick(TOPICS)
+        values = {"id": p.rng.randrange(50_000, 950_000), "a": p.rng.randrange(3, 34),
+                  "b": p.rng.randrange(35, 120), "c": p.rng.randrange(2, 28), "he": he, "en": en}
+        pairs.append((hebrew.format(**values), english.format(**values)))
+    return pairs
 
 
 def bilingual(p, area):
-    mode = p.draw("translation_layout", ("adjacent", "stacked"))
-    heb, eng = translations(p)
-    p.title(area.band(0, 2.3 * p.line))
-    work = area.band(2.65 * p.line, area.h - 2.65 * p.line)
-    note_h = min(5 * p.line, work.h * .20)
-    content = work.band(0, work.h - note_h - .5 * p.line)
-    if mode == "adjacent":
-        right, left = p.columns(content, 2)
-    else:
-        cut = content.h * p.rng.uniform(.44, .49)
-        right, left = content.band(0, cut), content.band(cut + .6 * p.line, content.h - cut - .6 * p.line)
-    p.story([right], words=heb, kind="hebrew_translation", scale=.83)
-    p.story([left], words=eng, kind="english_translation", direction="ltr", scale=.83)
-    p.story([work.band(work.h - note_h, note_h)], kind="editorial_note", scale=.78)
+    mode = p.draw("translation_layout", ("adjacent", "stacked", "alternating_paragraphs"))
+    p.title(area.band(0, 1.95 * p.line))
+    work = area.band(2.2 * p.line, area.h - 2.2 * p.line)
+    note_h = min(3.6 * p.line, work.h * .16)
+    content = work.band(0, work.h - note_h - .46 * p.line)
+    count = p.rng.randint(8, min(11, max(8, int(content.h / (1.32 * p.line)))))
+    pairs = translations(p, count)
+    p.choices.append(["translated_pairs", count])
 
+    def paragraph(frame, text, english):
+        p.block(frame, "english_translation" if english else "hebrew_translation",
+                text=text, direction="ltr" if english else "rtl", scale=min(.94, frame.h / p.line))
+
+    if mode == "alternating_paragraphs":
+        height = content.h / count
+        for i, (hebrew, english) in enumerate(pairs):
+            pair = content.band(i * height, height)
+            paragraph(pair.band(0, height * .43), hebrew, False)
+            paragraph(pair.band(height * .47, height * .43), english, True)
+    else:
+        if mode == "adjacent":
+            right, left = p.columns(content, 2)
+        else:
+            cut = content.h * p.rng.uniform(.45, .51)
+            gap = min(.61 * p.line, content.h * .07)
+            right, left = content.band(0, cut), content.band(cut + gap, content.h - cut - gap)
+        for i, frame in enumerate((right, left)):
+            row = frame.h / count
+            for j, pair in enumerate(pairs):
+                paragraph(frame.band(j * row, row * .94), pair[i], bool(i))
+    p.story([work.band(work.h - note_h, note_h)], kind="editorial_note", scale=.78)
 
 def mixed(p, area):
     allowed = [family for family in FAMILIES if family not in UNSEEN | {"mixed"}]

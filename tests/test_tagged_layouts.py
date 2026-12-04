@@ -50,3 +50,37 @@ def test_corpus_windows_are_deterministic_and_disjoint(tmp_path):
     assert len({window for window, _ in windows}) == len(windows)
     assert windows[5] == corpus.words(5)
     assert clean_words("שֶׁבִיל־הַדְגָּמָה “קטע”") == ["שביל-הדגמה", '"קטע"']
+
+
+def test_scaled_set_varies_table_forms_and_bilingual_order():
+    words = "קבוצת מדידה תיעדה קטע משביל הניסיון והשאירה מפה בקצה הדרך.".split() * 1100
+    tables = []
+    forms = set()
+    bilingual = set()
+    structured = 0
+    for ordinal in range(300, 2300):
+        layout = Layout(ordinal, words).build()
+        choices = dict(layout.choices)
+        structured += bool(layout.features & {"table", "form"})
+        if "table" in choices:
+            tables.append(choices["table"])
+        if "form" in choices:
+            forms.add((choices["fields_per_row"], choices["field_labels"]))
+        if layout.family == "bilingual":
+            mode = choices["translation_layout"]
+            bilingual.add(mode)
+            languages = [b["dir"] for b in layout.blocks if b["kind"].endswith("_translation")]
+            pairs = choices["translated_pairs"]
+            assert pairs >= 8
+            if mode == "alternating_paragraphs":
+                assert languages == ["rtl", "ltr"] * pairs
+            else:
+                assert languages == ["rtl"] * pairs + ["ltr"] * pairs
+    assert .18 <= structured / 2000 <= .22
+    assert {t["rows"] for t in tables} == set(range(3, 16))
+    assert {t["columns"] for t in tables} == set(range(2, 8))
+    assert {t["rules"] for t in tables} == {"grid", "horizontal", "none"}
+    assert any(n == 0 for t in tables for row in t["cell_lines"] for n in row)
+    assert any(n == 4 for t in tables for row in t["cell_lines"] for n in row)
+    assert forms == {(n, kind) for n in (2, 3) for kind in ("above", "beside", "mixed")}
+    assert bilingual == {"adjacent", "stacked", "alternating_paragraphs"}
