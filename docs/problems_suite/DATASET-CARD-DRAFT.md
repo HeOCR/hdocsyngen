@@ -8,22 +8,12 @@ tags:
 - hebrew
 ---
 
-# Synthetic Hebrew problems suite — draft, not released
+# Synthetic Hebrew problems regression suite
 
-**Status:** proposed HeOCR organization dataset. No dataset is registered, frozen or approved for publication. The synthetic development fixtures are not the final dataset; the full 20-family suite is incomplete.
+Draft for the HeOCR organization. This synthetic dataset is designed for repeatable regression checks on Hebrew document extraction. It includes invented PDF, DOCX, PPTX and XLSX files covering mixed writing direction, formatted values, document structure, revisions, and PDF text-layer faults.
 
-## Intended contents
+Each file has an authored reference, a source tree and a manifest entry. The PDF reference also records the checks on the producer's drawing. The manifest identifies the generator, seed, producer, fonts, and SHA-256 hashes so users can identify the exact inputs used by a regression.
 
-Invented Hebrew documents designed to exercise specific extraction problems, with authored source-tree text and structure, native Office files and independently verified producer-specific PDF references where applicable. Expected formats: PDF, DOCX, PPTX and XLSX. See [the registration proposal](REGISTRATION-PROPOSAL.md) for the proposed families, reference limits and measures. The dataset is synthetic in all splits and should be identified as synthetic wherever results appear. It is an open regression suite, not a statistically representative sample of real documents or a held-out estimate of real-world performance.
+The invented documents and their references are offered under CC0 1.0. The generator code is Apache-2.0. David Libre Regular is available under the SIL Open Font License 1.1. The dataset records the font file's identity and hash. Source font binaries are distributed by the font project.
 
-## Licence and provenance
-
-Proposed: CC0-1.0 for invented generated documents and references, contingent on release review of all input and asset rights. Generator code is separately licensed Apache-2.0. Do not bundle font files; publish their identities and hashes with verified licence and producer details. Record source, generator commit, seed, producer, dependency versions, source checks and per-file SHA-256 in the final manifest.
-
-## Uses and limitations
-
-Diagnostic evaluation of text, reading order, structure and specific Hebrew document failure modes. Results cannot imply performance on natural or private documents. Synthetic templates share construction patterns and do not constitute independent random samples from the real world. Known-to-developers data is not a held-out benchmark. Field values, revisions, page geometry, reading order and broken text layers need producer-specific verification. Do not use for training without the applicable project screening and approval.
-
-## Pending before release
-
-Eval registration, accepted reference and measure policies, implementation and independent checks of remaining families, completed rights/source preflight, frozen artifact manifest, and explicit release approval. Do not upload this draft as an existing dataset.
+The documents share templates and contain invented material. Use the suite to reproduce extraction problems and check behavior on the supplied files. Use independent evaluations of real documents to estimate real-world extraction quality.

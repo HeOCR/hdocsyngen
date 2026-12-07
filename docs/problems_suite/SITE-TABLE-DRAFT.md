@@ -1,9 +1,11 @@
-# Site-x handoff — synthetic Hebrew problems suite (draft)
+# Site-x handoff for the synthetic Hebrew problems suite
 
-**Not publication-ready.** Populate only with eval-signed frozen results; no development figures. Label the dataset and every context for its figures **synthetic**, and describe it as an open regression set, not held-out data. The exact family names, measures and release version remain subject to eval registration. Proposed columns:
+After eval registers the frozen suite and signs the exact figures and copy, place the table in its own box with a different background color from the held-out evaluation section. Use the heading **Synthetic measurements** and the caption below. Keep the box outside the hero and use a distinct table for held-out figures.
 
-| Synthetic problem family | Format | Documents | Measure (version) | HeOCR (version) | Comparator (version) | Eval approval / provenance |
-|---|---|---:|---|---|---|---|
-| Awaiting registration and signed results | — | — | — | — | — | — |
+> Synthetic Hebrew document regression suite. Each cell reports files that passed the specified check out of the files run for that problem and format.
 
-Show per-family denominators, failures/unsupported cases and tool versions. HeOCR 0.4.6 has no native Office input; present those cells as unsupported, not as zero or as a later HeOCR result. Keep per-format outputs distinct. Link the final card, dataset revision, methods and signed evaluation record once they exist. Do not publish the draft count as a completed suite or expose private exclusion lists.
+| Synthetic problem | Format | Pass rule | HeOCR 0.4.6 | Comparator and version |
+|---|---|---|---|---|
+| Family label | File format | Short rule | Passed / total | Passed / total |
+
+Render one row per family and format. Use the reviewed tool versions, denominators and wording. Mark HeOCR 0.4.6 Office cells **Unsupported** and give any Office-capable release its own versioned column. Keep the table free of pooled scores and confidence intervals. Link the approved dataset revision and methods separately. Keep synthetic measurement figures out of PyPI, README files, CHANGELOGs, release notes, dataset cards and model cards.

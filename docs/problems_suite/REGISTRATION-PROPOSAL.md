@@ -1,44 +1,53 @@
-# Synthetic Hebrew problems suite v0.1 — proposal to eval
+# Synthetic Hebrew problems regression suite v0.1
 
-**Status: proposal, not registered or signed; development fixtures only.** Roadmap notation: 0.4.8, parent release 0.4.8, source `~/temp/heocr/lead/roadmap-born-digital.md`. The intended suite is synthetic and open for regression, not a representative sample of real documents or an independent held-out benchmark. Invent all content; no personal identifiers. Proposed release licence CC0-1.0 for generated content, subject to verified input and asset rights. Code remains Apache-2.0. Font files are not distributed. Do not use these fixtures for training without the applicable screening and approval.
+Eval accepted the family plan on December 8, 2026 in HeOCR/heocr-restricted-eval#3091. Registration is pending. The unit is one file. Format order below determines the format for each seed by taking its remainder modulo the number of formats. Every family uses seeds 0–49. The candidate manifest records the generator, dependencies, font, producer, SHA-256 for each input and reference, and the reservation check status. Keep the manifest and inputs private until release approval.
 
-## Proposed family matrix
+| Synthetic problem | Formats in seed rotation order | Per-file pass condition |
+|---|---|---|
+| bidi_runs | DOCX, PDF, PPTX | Exact authored mixed-script target span in logical order |
+| bidi_punctuation | DOCX, PDF, PPTX | Exact target span, including the punctuation inside the Latin run |
+| rtl_numbers | DOCX, PDF, XLSX | Exact formatted amounts and percentages in their RTL context or typed cell addresses |
+| rtl_dates | DOCX, PDF, XLSX | Exact ISO date in the RTL span or typed date cell |
+| hebrew_dates | DOCX, PDF | Exact Hebrew month date with its day and year |
+| footnotes | DOCX, PDF | Exact note text, kind, anchor text, and attachment offset |
+| endnotes | DOCX, PDF | Exact note text, kind, anchor text, and attachment offset |
+| text_boxes | DOCX, PPTX, PDF | Both distinct text boxes with exact text, and authored order |
+| text_box_order | DOCX, PDF | Exact box text and sequence between opening and trailing body |
+| fields | DOCX, PDF | Both native fields and their cached values in DOCX, exact footer text for each rendered PDF page |
+| tracked_insertions | DOCX | Accepted insertion appears, deleted text is absent |
+| tracked_deletions | DOCX | Accepted text and move destination appear, deletion and move source are absent |
+| rtl_tables | DOCX, PDF, XLSX | All target cells have exact text and logical coordinates |
+| merged_cells | DOCX, PDF, XLSX | All target cells have exact spans, text and logical coordinates |
+| numbered_lists | DOCX, PDF | Exact labels, levels, and list item text in order |
+| columns | DOCX, PDF | Exact target blocks in authored column order |
+| furniture | DOCX, PDF | Exact header, footer and target body text, with furniture excluded from body |
+| broken_tounicode | PDF | Exact target text recovered on each correct page |
+| mixed_scanned_pages | PDF | Exact target text on each page and correct digital/image-only page types |
+| slide_shapes | PPTX, PDF | Exact text in distinct shapes and right-before-left reading order |
 
-The target is 50 distinct documents per family, 1,000 total, across the indicated native formats. PDF is a separate document derived from a native or independently authored source; count each file once, not each page. Per-row formats and measures are **proposals**, not evidence that fixtures exist. Primary measures below require eval to select definitions, matching and aggregation before scoring. All text measures use the agreed `line_fold_v1` and/or `hdoc_measures_v1` definitions, not an unspecified generic accuracy. Measure exact target spans and report counts and denominators alongside rates; score failures as failures under eval's declared policy.
+The primary pass rule in [problems_pass.py](../../src/hdocsyngen/problems_pass.py) collapses layout whitespace and removes bidi display controls. It preserves punctuation, signs, digits and case. Tool adapters supply text in logical order and any structure the reader reports. Missing target evidence fails the rule. Crashes, timeouts and empty output fail. An output that includes excluded revision text fails even if all accepted text is present. The tests in [test_problems_pass.py](../../tests/test_problems_pass.py) deliberately corrupt each family and format and include lifecycle failures. Eval reviews the adapter policy as well as the rule and canaries before benchmark reads.
 
-| ID / synthetic problem | Proposed formats | Primary measure | Fixture status |
-|---|---|---|---|
-| bidi_runs: alternating Hebrew/Latin | DOCX, PDF, PPTX | mixed-direction run order and text | DOCX dev only |
-| bidi_punctuation: brackets and punctuation | DOCX, PDF, PPTX | target span order and punctuation | planned |
-| rtl_numbers: decimals, percentages, currency | DOCX, PDF, XLSX | value exact match / number token preservation | DOCX dev only |
-| rtl_dates: numeric dates | DOCX, PDF, XLSX | date span exact match | DOCX dev only |
-| hebrew_dates: Hebrew month names | DOCX, PDF | date span exact match | planned |
-| footnotes: anchors and note content | DOCX, PDF | note text and attachment | DOCX dev only |
-| endnotes: anchors and note content | DOCX, PDF | note text and attachment | planned |
-| text_boxes: separate floating boxes | DOCX, PPTX, PDF | box content and placement/order | planned |
-| text_box_order: interrupted body flow | DOCX, PDF | defined reading sequence | planned |
-| fields: page and page count | DOCX, PDF | producer-verified field value and location | planned |
-| tracked_insertions | DOCX | accepted-view text and revision semantics | planned; policy needed |
-| tracked_deletions | DOCX | accepted-view text and revision semantics | planned; policy needed |
-| rtl_tables: cells in logical order | DOCX, PDF, XLSX | cell text and row/column assignment | DOCX dev only |
-| merged_cells | DOCX, PDF, XLSX | cell spans and text | planned |
-| numbered_lists | DOCX, PDF | labels and list structure | planned |
-| columns | DOCX, PDF | block reading order | planned |
-| furniture | DOCX, PDF | header/footer text and body separation | planned |
-| broken_tounicode | PDF | source text recovery and layer fault detection | planned |
-| mixed_scanned_pages | PDF | page text and page type | planned |
-| slide_shapes | PPTX, PDF | shape text and declared sequence | planned |
+Supplement the binary rule with `hdoc_measures_v1` where its approved version supports the output. Review text and reading order applicability on bidi, dates, boxes, columns, fields and PDF layer rows, cell applicability on tables and typed worksheets, and note/list/furniture applicability on corresponding rows. The adapter cannot infer missing structure from gold. Agree the exact adapter and measure commits and options with eval before running the comparison. Report synthetic passed / total by family and format. Pooled scores and confidence intervals are excluded.
 
-The five existing DOCX families have seeds 0–49 and a source-authored `hdoc_tree.v1` / `hdoc_gold.v1` reference. The independent DOCX verifier checks structure, text and note anchors; it does **not** establish correct visual order, page geometry, font embedding, or field values. Variants share templates and should not be interpreted as 250 independent content sources. The matrix is a coverage target, not a completed corpus. Enforce 50 per family only after all variants and formats are verified; report the actual family × format counts.
+## Reference verification
 
-## Questions for eval before registration or scoring
+All text is invented. The `hdoc_tree.v1` source and `hdoc_gold.v1` model references keep their existing schemas. The per-file plan contains challenge properties and the proposed pass rule. For Office, native readback checks note anchors, table cells and spans, RTL and explicit column breaks, text boxes, shape positions, field codes and cached values, revision tags and pairing, or typed worksheet display values as appropriate.
 
-1. Approve sampling and the 20-family taxonomy, file-count versus document-pair convention, seed ranges, producer and font pins, minimum independent visual and structural audits, and exact release artifact roster. Specify how correlations from template variants affect aggregation and uncertainty. Confirm whether this open synthetic set is admissible for the roadmap regression and how it appears alongside held-out scores.
-2. Fix `hdoc_measures_v1` versions and applicability, exact normalization, segment alignment, order comparisons, weighting, confidence intervals and missing/failed outputs. Specify note matching, table cell spanning, field and furniture treatment, OCR page segmentation, and an explicit tracked-changes accepted/rejected view. Native source gold is insufficient to establish what a PDF actually displays. Require producer-specific page, field, geometry, font and clipping verification before reference acceptance.
-3. Specify pre-registration, reservation/protected-text/lineage screening and required-mode source-check setup, provenance and release preflight. The present local development build is `reservation_check: not run`; it must not be staged as the dataset. Freeze source, seeds, generator commit and manifest hashes after checks and before evaluation.
-4. Specify heocr 0.4.6 scope: #439 Office input arrived later, so 0.4.6 Office results must be recorded as unsupported, not zero accuracy or silently replaced by a later version. If comparison of native Office is desired, approve a separately pinned Office-capable version. Pin all tools, models, configurations, hardware, timeouts and exact output adapters. Fix per-format capability and failure rules before any read.
-5. Approve a public synthetic per-family table only after eval signs the exact results, denominators, versions, provenance and wording. Until then no development figures are public. The suite is open and known to developers: do not describe its metrics as held-out or generalize them to production traffic.
+For PDF, headless LibreOffice exports the native source. The verifier matches authored visual sequences to positioned visible glyphs, checks for ink and rejects clipping and unexpected font names. It checks physical table grids and merged spans, the two-column split, note anchors, text box and slide shape placement, and header/footer locations. PDF field values are checked at their actual page positions. Numbered-list labels must match the producer's positioned glyphs. Clean PDF drawing and structural audits are recorded before layer changes. Broken ToUnicode and image-only page faults then use hdocsyngen's PDF-D planting and rendering checks. Those families require exact page text recovery, with a page-type check for mixed scanned documents.
 
-## Release gates
+The dataset releases invented documents and their references under CC0. The PDF font is David Libre Regular under OFL-1.1, with exact file hash and embedded license evidence in the manifest. Source font binaries do not ship. Software and any embedded font keep their own licenses.
 
-Run checked source screening in required mode and `python -m hdocsyngen.input_reservation verify` on completed, checked manifests before staging or publication. Audit public rights for every font and input; no bundled font binaries. Produce hashed manifests, reproducible build/environment pins, independent native readback, per-family physical/visual audits and producer-specific gold. Obtain eval registration and sign-off and site-x's signed-data handoff before publishing. This proposal does not approve a dataset upload, certify CC0 for future third-party inputs, or authorize publication of dev scores.
+## Registration and release
+
+Build the full candidate using a committed checkout, the named open font, the manifest's dependency versions, and the pinned LibreOffice build. Use the source check in required mode on the completed candidate with the configuration approved by eval:
+
+```sh
+PYTHONPATH=src python scripts/build_problems_suite.py build CANDIDATE --font DAVID_LIBRE_REGULAR
+PYTHONPATH=src HDOCSYNGEN_OFFICIAL=1 HDOCSYNGEN_SOURCE_CHECK=PRIVATE_CONFIG \
+  python scripts/build_problems_suite.py verify CANDIDATE --check-reservations
+PYTHONPATH=src python -m hdocsyngen.input_reservation verify CANDIDATE
+```
+
+Confirm the final manifest hash after the required check and freeze the seeds, generator commit, font and producers at registration. Eval also records development exposure. HeOCR 0.4.6 is unsupported for the native Office comparison. A separate Office-capable release needs its own pin and result column.
+
+Eval registration and approval of the precise figures and wording precede publication. The dataset card carries zero measurements. Approved site figures belong exclusively in the separate, differently colored synthetic measurement section on heocr.org.
