@@ -24,14 +24,14 @@ HE = dict(zip(
 COPY = {
     "en": ("Synthetic measurements", "Open Hebrew document regression suite.",
            "Per problem and format. Files that passed / files tested.", "Synthetic problem", "Format",
-           "Unsupported", "Awaiting approval", "Methods and sign-off"),
+           "Unsupported", "Awaiting approval", "Methods"),
     "he": ("מדידות סינתטיות", "ערכת רגרסיה פתוחה למסמכים בעברית.",
            "לפי בעיה וסוג קובץ. קבצים שעברו את הבדיקה / קבצים שנבדקו.",
-           "בעיה סינתטית", "סוג קובץ", "לא נתמך", "ממתין לאישור", "שיטות ואישור"),
+           "בעיה סינתטית", "סוג קובץ", "לא נתמך", "ממתין לאישור", "שיטות"),
 }
 
 
-def render(language, payload=None, approval=None):
+def render(language, payload=None, public_methods=None):
     title, lede, caption, problem, fmt, unsupported, pending, methods = COPY[language]
     direction = "rtl" if language=="he" else "ltr"
     readers = payload["readers"] if payload else {}
@@ -71,8 +71,8 @@ def render(language, payload=None, approval=None):
     else:
         lines.append(f'<tr><td colspan="{2+len(columns)}">{pending}</td></tr>')
     lines.append('</tbody></table></div>')
-    if approval:
-        lines.append(f'<p><a href="{escape(approval, quote=True)}">{methods}</a></p>')
+    if public_methods:
+        lines.append(f'<p><a href="{escape(public_methods, quote=True)}">{methods}</a></p>')
     lines.append('</section>')
     return "\n".join(lines)+"\n"
 
@@ -86,6 +86,7 @@ def main():
     mode.add_argument("--readout",type=Path)
     parser.add_argument("--eval-approved-sha256")
     parser.add_argument("--eval-approval-url")
+    parser.add_argument("--public-methods-url")
     args = parser.parse_args()
     data = None
     if args.readout:
@@ -96,7 +97,9 @@ def main():
         data = json.loads(raw)
         if data.get("schema") != "synthetic_problems_private_readout.v1" or data.get("synthetic") is not True:
             parser.error("Expected a synthetic problems readout")
-    html = render(args.lang,data,args.eval_approval_url if data else None)
+    if args.public_methods_url and not args.public_methods_url.startswith("https://"):
+        parser.error("The public methods URL must use HTTPS")
+    html = render(args.lang,data,args.public_methods_url if data else None)
     with args.output.open("x", encoding="utf-8") as output:
         output.write(html)
 
