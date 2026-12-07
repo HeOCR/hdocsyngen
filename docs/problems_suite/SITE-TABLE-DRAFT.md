@@ -1,11 +1,15 @@
 # Site-x handoff for the synthetic Hebrew problems suite
 
-After eval registers the frozen suite and signs the exact figures and copy, place the table in its own box with a different background color from the held-out evaluation section. Use the heading **Synthetic measurements** and the caption below. Keep the box outside the hero and use a distinct table for held-out figures.
+The English and Hebrew components use the dedicated [synthetic measurement palette](synthetic-measurements.css). Insert the component in its own section outside the hero and apart from the evaluation tables. The section has its own heading, caption and keyboard-scrollable table. The light and dark palettes keep the distinction visible in both themes.
 
-> Synthetic Hebrew document regression suite. Each cell reports files that passed the specified check out of the files run for that problem and format.
+The figure-free preview is available with `python scripts/render_problems_site.py --preview --lang en --output box.html`. Use `--lang he` for Hebrew. The preview uses the same styles and table labels as the publication component.
 
-| Synthetic problem | Format | Pass rule | HeOCR 0.4.6 | Comparator and version |
-|---|---|---|---|---|
-| Family label | File format | Short rule | Passed / total | Passed / total |
+After eval registers the frozen candidate and signs the exact readout and wording, render both languages with the signed readout:
 
-Render one row per family and format. Use the reviewed tool versions, denominators and wording. Mark HeOCR 0.4.6 Office cells **Unsupported** and give any Office-capable release its own versioned column. Keep the table free of pooled scores and confidence intervals. Link the approved dataset revision and methods separately. Keep synthetic measurement figures out of PyPI, README files, CHANGELOGs, release notes, dataset cards and model cards.
+```sh
+python scripts/render_problems_site.py --lang en --output synthetic-en.html \
+  --readout PRIVATE_READOUT --eval-approved-sha256 SIGNED_SHA256 \
+  --eval-approval-url APPROVAL_URL
+```
+
+Use the eval-approved wording and preserve the dedicated section styling. Every row represents one synthetic problem and format. Reader cells show files passed / files tested or **Unsupported**. HeOCR 0.4.6 uses **Unsupported** for native Office. Any Office-capable release gets its own versioned reader column. Keep pooled scores and confidence intervals out of the component and keep all synthetic figures out of PyPI, README files, CHANGELOGs, release notes, dataset cards and model cards.
