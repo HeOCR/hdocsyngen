@@ -25,7 +25,7 @@ def main():
                 "reservation_check": "not run", "source": "invented",
                 "producer": "hdocsyngen DOCX writer; no external renderer",
                 "documents": []}
-    for family in problems.FAMILIES:
+    for family in ("bidi_runs", "rtl_numbers", "rtl_dates", "footnotes", "rtl_tables"):
         for seed in range(args.count):
             tree = problems.build(family, seed)
             data = docx.write(tree)

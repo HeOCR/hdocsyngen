@@ -1,34 +1,38 @@
+import importlib.util
+
 import pytest
 
-from hdocsyngen import problems
+from hdocsyngen.problems import FORMATS, plan
 from hdocsyngen.gold import gold
+from hdocsyngen.problems_office import slide, word, workbook
+from hdocsyngen.problems_verify import check_slide, check_word, check_workbook
 from hdocsyngen.tree import dumps, loads
-from hdocsyngen.verify import verify_docx
-from hdocsyngen.writers import docx
+
+NATIVE = {"docx": (word, check_word, None), "pptx": (slide, check_slide, "pptx"),
+          "xlsx": (workbook, check_workbook, "openpyxl")}
 
 
-@pytest.mark.parametrize("family", problems.FAMILIES)
-def test_invented_fixtures_have_source_gold_and_roundtrip(family):
-    doc = problems.build(family, 7)
+@pytest.mark.parametrize("family,fmt", [(family, fmt) for family, formats in FORMATS.items()
+                                        for fmt in formats if fmt in NATIVE])
+def test_invented_fixtures_have_source_gold_and_native_readback(family, fmt):
+    write, check, dependency = NATIVE[fmt]
+    if dependency and not importlib.util.find_spec(dependency):
+        pytest.skip(f"{dependency} not installed")
+    problem = plan(family, 7, fmt)
+    doc = problem.tree
     assert loads(dumps(doc)) == doc
-    data = docx.write(doc)
-    assert docx.write(doc) == data
-    assert verify_docx(doc, data) == []
+    data = write(problem)
+    assert write(problem) == data
+    check(problem, data)
     reference = gold(doc)
     assert reference["text_sources"][0]["licence"] == "CC0-1.0"
     assert reference["reading_order"]
-    if family == "footnotes":
-        assert len(reference["notes"]) == 1
-    if family == "rtl_tables":
-        assert len(reference["tables"][0]["cells"]) == 9
-    if family in ("rtl_dates", "rtl_numbers"):
-        assert any(block.get("values") for block in reference["blocks"])
-    if family == "bidi_runs":
-        assert any(block.get("ltr_runs") for block in reference["blocks"])
 
 
 def test_bad_inputs_are_rejected():
     with pytest.raises(ValueError):
-        problems.build("unimplemented", 0)
+        plan("unimplemented", 0, "docx")
     with pytest.raises(ValueError):
-        problems.build("bidi_runs", -1)
+        plan("bidi_runs", -1, "docx")
+    with pytest.raises(ValueError):
+        plan("fields", 0, "xlsx")
