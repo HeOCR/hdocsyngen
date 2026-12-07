@@ -55,7 +55,11 @@ def criteria(problem):
             ref["exact"] = {"fields": [{"kind": "PAGE", "value": "1"}, {"kind": "NUMPAGES", "value": "2"}]}
     elif family.startswith("tracked_"):
         ref["spans"] = body[1:]
-        ref["excluded"] = [r["excluded"] for r in problem.targets["revisions"]]
+        deleted = [r["excluded"] for r in problem.targets["revisions"]]
+        accepted_tokens = set(" ".join(body).split())
+        exclusive_tokens = {word for text in deleted for word in text.split()
+                            if word.isalpha() and word not in accepted_tokens}
+        ref["excluded"] = deleted + sorted(exclusive_tokens)
     elif family in ("rtl_tables", "merged_cells"):
         table, = gold(tree)["tables"]
         cols = ("r", "c", "rowspan", "colspan", "text")

@@ -22,7 +22,10 @@ def test_each_supported_family_rejects_wrong_target(family, fmt):
     assert assess(case, good) == ("pass", None)
     bad = deepcopy(good)
     if family.startswith("tracked_"):
-        bad["text"] += "\n" + case["excluded"][-1]
+        # A distinctive word is enough even when the reader drops the rest.
+        leaked = case["excluded"][-1]
+        assert " " not in leaked
+        bad["text"] += "\n" + leaked
     elif family == "furniture":
         bad["body"] += "\n" + case["exact"]["furniture"]["header"]
     elif "exact" in case:
