@@ -1,0 +1,34 @@
+/* Dedicated palette for synthetic regression measurements on heocr.org. */
+.synthetic-measurements {
+  --synthetic-bg: #fff2d4;
+  --synthetic-ink: #322308;
+  --synthetic-border: #997227;
+  margin-block: 2rem;
+  padding: clamp(1rem, 3vw, 1.75rem);
+  color: var(--synthetic-ink);
+  background: var(--synthetic-bg);
+  border: 1px solid var(--synthetic-border);
+  border-radius: 1rem;
+}
+
+[data-theme="dark"] .synthetic-measurements {
+  --synthetic-bg: #342912;
+  --synthetic-ink: #ffebbd;
+  --synthetic-border: #b38f47;
+}
+
+.synthetic-measurements h2 { margin-block: 0 .5rem; }
+.synthetic-measurements p { margin-block: 0 1rem; }
+.synthetic-measurements a { color: inherit; }
+.synthetic-measurements-scroll { overflow: auto; }
+.synthetic-measurements-scroll:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+.synthetic-measurements table { width: 100%; border-collapse: collapse; }
+.synthetic-measurements caption { text-align: start; padding-block-end: .5rem; font-weight: 600; }
+.synthetic-measurements th,
+.synthetic-measurements td {
+  text-align: start;
+  padding: .55rem .7rem;
+  border-block-end: 1px solid var(--synthetic-border);
+  background: transparent;
+}
+.synthetic-measurements td { white-space: nowrap; font-variant-numeric: tabular-nums; }
