@@ -1,5 +1,5 @@
 """Regression coverage for evidence that was lost while adapting real reader output."""
-from hdocsyngen.problems_adapters import _html_grid, _native_grid, _positioned_cells
+from hdocsyngen.problems_adapters import _heocr, _html_grid, _native_grid, _positioned_cells
 
 
 def test_exports_can_prove_a_merged_rtl_cell_without_reference_data():
@@ -18,3 +18,36 @@ def test_xlsx_html_keeps_absolute_scalar_addresses_and_rebases_the_table():
     cells, scalar = _native_grid(table,"xlsx")
     assert scalar == [{"row":2,"col":2,"text":"2035-01-20"}]
     assert [(c["r"],c["c"],c["text"]) for c in cells] == [(0,0,"ערך"),(0,1,"2035-01-20")]
+
+
+def test_heocr_native_word_projects_linked_notes_boxes_and_unpaginated_furniture():
+    blocks = [
+        {"role": "header", "text": "Running header"},
+        {"role": "body", "text": "Anchor", "note_refs": [{"kind": "footnote", "id": "1", "offset": 6}]},
+        {"role": "footnote", "note_id": "1", "text": "Linked note"},
+        {"role": "endnote", "note_id": "1", "text": "Unlinked note"},
+        {"role": "textbox", "text": "In a box"},
+        {"role": "footer", "text": "Running footer"},
+    ]
+    record = _heocr({"pages": [], "blocks": blocks}, "docx")
+    assert record["body"] == "Anchor\nIn a box"
+    assert record["boxes"] == ["In a box"]
+    assert record["notes"] == [{"kind": "footnote", "text": "Linked note", "anchor": "Anchor", "offset": 6}]
+    assert record["furniture"] == {"header": "Running header", "footer": "Running footer"}
+    assert record["footers"] == []
+
+
+def test_heocr_native_sheet_skips_merge_placeholders_and_keeps_cell_addresses():
+    blocks = [{"kind": "table", "role": "body", "direction": "rtl", "cells": [
+        [{"text": "Title", "colspan": 3}],
+        [{"text": "Across and down", "colspan": 2, "rowspan": 2}, {"text": "-17.50"}],
+        [{"text": "", "colspan": 2, "flags": ["merged_above"]}, {"text": "Next"}],
+    ]}]
+    record = _heocr({"pages": [], "blocks": blocks}, "xlsx")
+    assert record["cells"] == [{"row": 2, "col": 3, "text": "-17.50"}]
+    assert record["table"] == [
+        {"r": 0, "c": 0, "colspan": 2, "rowspan": 2, "text": "Across and down"},
+        {"r": 0, "c": 2, "colspan": 1, "rowspan": 1, "text": "-17.50"},
+        {"r": 1, "c": 2, "colspan": 1, "rowspan": 1, "text": "Next"},
+    ]
+    assert "-17.50" in record["text"]

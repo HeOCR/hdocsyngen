@@ -45,22 +45,63 @@ def _positioned_cells(rows, rtl):
     return sorted(result,key=lambda c:(c["r"],c["c"]))
 
 
-def _heocr(data):
+def _heocr_office_cells(rows):
+    table = []
+    for row, cells in enumerate(rows):
+        col = 0
+        for cell in cells:
+            colspan = cell.get("colspan", 1)
+            if "merged_above" not in cell.get("flags", ()):
+                table.append({"r": row, "c": col, "rowspan": cell.get("rowspan", 1),
+                              "colspan": colspan, "text": cell["text"]})
+            col += colspan
+    return table
+
+
+def _heocr_block_text(block):
+    if block.get("kind") == "table":
+        return "\n".join(" ".join(cell["text"] for cell in row) for row in block.get("cells", ()))
+    return block.get("text", "")
+
+
+def _heocr(data, fmt):
     parsed = data["blocks"]
-    texts = [b["text"] for b in parsed if b.get("text")]
-    body = [b["text"] for b in parsed if b.get("text") and b.get("role") == "body"]
+    blocks = [(b, _heocr_block_text(b)) for b in parsed]
+    texts = [text for _, text in blocks if text]
+    body = [text for b, text in blocks if text and b.get("role") in ("body", "textbox")]
     pages = data["pages"]
-    page_text = ["\n".join(b["text"] for b in parsed if b.get("page") == page["index"] and b.get("text"))
+    page_text = ["\n".join(text for b, text in blocks if b.get("page") == page["index"] and text)
                  for page in pages]
     page_types = [{"T1": "digital", "T5": "image_only"}.get(p["class"], p["class"]) for p in pages]
-    footers = [{"page": b["page"]+1, "text": b["text"]} for b in parsed if b.get("role") == "footer"]
-    headers = [b["text"] for b in parsed if b.get("role") == "header"]
-    furniture = {"header": headers[0], "footer": footers[0]["text"]} if len(headers) == len(footers) == 1 else None
+    feet = [(b, text) for b, text in blocks if text and b.get("role") == "footer"]
+    footers = [{"page": b["page"] + 1, "text": text} for b, text in feet if "page" in b]
+    headers = [text for b, text in blocks if text and b.get("role") == "header"]
+    furniture = {"header": headers[0], "footer": feet[0][1]} if len(headers) == len(feet) == 1 else None
+    note_bodies = defaultdict(list)
+    for block, text in blocks:
+        if "note_id" in block and block.get("role") in ("footnote", "endnote"):
+            note_bodies[block["role"], block["note_id"]].append(text)
+    notes = []
+    for block in parsed:
+        anchors = (cell for row in block["cells"] for cell in row) if block.get("cells") else (block,)
+        for anchor in anchors:
+            for ref in anchor.get("note_refs", ()):
+                parts = note_bodies.get((ref["kind"], ref["id"]))
+                if parts:
+                    notes.append({"kind": ref["kind"], "text": "\n".join(parts),
+                                  "anchor": anchor["text"], "offset": ref["offset"]})
     tables = [b for b in parsed if b.get("kind") == "table" and b.get("cells")]
-    table = (_positioned_cells(tables[0]["cells"], tables[0].get("direction")=="rtl")
-             if len(tables)==1 and tables[0].get("direction") in ("rtl","ltr") else None)
+    table = None
+    if len(tables) == 1:
+        block = tables[0]
+        if fmt in ("docx", "pptx", "xlsx"):
+            table = _heocr_office_cells(block["cells"])
+        elif block.get("direction") in ("rtl", "ltr"):
+            table = _positioned_cells(block["cells"], block["direction"] == "rtl")
+    table, cells = _native_grid(table, fmt)
+    boxes = [text for b, text in blocks if text and b.get("role") == "textbox"]
     return _observed(texts, body, pages=page_text, page_types=page_types, footers=footers,
-                     furniture=furniture, table=table)
+                     furniture=furniture, table=table, cells=cells, boxes=boxes, notes=notes)
 
 
 def _pandoc_inline(items):
@@ -357,7 +398,7 @@ def adapt(reader, path: Path, fmt):
         return _odf(path)
     raw = json.loads(path.read_text(encoding="utf-8"))
     if reader == "heocr":
-        return _heocr(raw)
+        return _heocr(raw, fmt)
     if reader == "pandoc":
         return _pandoc(raw)
     if reader == "docling":

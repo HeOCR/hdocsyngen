@@ -50,4 +50,13 @@ PYTHONPATH=src python -m hdocsyngen.input_reservation verify CANDIDATE
 
 Confirm the final manifest hash after the required check and freeze the seeds, generator commit, font and producers at registration. Eval also records development exposure. HeOCR 0.4.6 is unsupported for the native Office comparison. A separate Office-capable release needs its own pin and result column.
 
+Package the checked candidate using its frozen manifest hash:
+
+```sh
+PYTHONPATH=src python scripts/package_problems_suite.py CANDIDATE RELEASE_DIR \
+  --manifest-sha256 FROZEN_MANIFEST_SHA256
+```
+
+The package includes the figure-free dataset card, the manifest, the release ZIP and `SHA256SUMS`. Verify the checksums after downloading the privately staged files. The manifest also verifies the individual ZIP members.
+
 Eval registration and approval of the precise figures and wording precede publication. The dataset card carries zero measurements. Approved site figures belong exclusively in the separate, differently colored synthetic measurement section on heocr.org.
