@@ -15,6 +15,7 @@ and prove that the gold survived each program. The gold is exact because we wrot
 - the [fictional procurement corpus](docs/procurement/README.md) for rotation, page-box, number and table regression tests;
 - the [PDF-D generated matrix](docs/pdf_d_g/README.md) for native producer exports and planted PDF faults;
 - the [PDF-D export chains](docs/pdf_d_e/README.md) for offline exports of published DOCX and ODT sources;
+- the [local container rehearsal](docs/pdf_d_e/closed_box.md) for invented PDF-D export fixtures;
 - the `layouts` template: one printed page with margin headings, unruled tables, two-column lists, dotted fill-in
   lines with captions, two-column running prose, dense pages of separate nearby text, signature rows, a split running foot and footnotes. Its layout hints are drawn by the HTML
   writer only (Chrome), and the tree order is the reading order;
