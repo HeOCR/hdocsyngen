@@ -100,8 +100,12 @@ def _heocr(data, fmt):
             table = _positioned_cells(block["cells"], block["direction"] == "rtl")
     table, cells = _native_grid(table, fmt)
     boxes = [text for b, text in blocks if text and b.get("role") == "textbox"]
+    # A list is evidence only where the reader states each item's depth (heocr 0.4.19 and later).
+    items = [b for b in parsed if b.get("kind") == "list_item" and b.get("label")]
+    listing = ([{"label": b["label"].strip(), "level": b["level"], "text": b["text"]} for b in items]
+               if items and all(isinstance(b.get("level"), int) for b in items) else None)
     return _observed(texts, body, pages=page_text, page_types=page_types, footers=footers,
-                     furniture=furniture, table=table, cells=cells, boxes=boxes, notes=notes)
+                     furniture=furniture, table=table, cells=cells, boxes=boxes, notes=notes, list=listing)
 
 
 def _pandoc_inline(items):

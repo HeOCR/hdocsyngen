@@ -51,3 +51,14 @@ def test_heocr_native_sheet_skips_merge_placeholders_and_keeps_cell_addresses():
         {"r": 1, "c": 2, "colspan": 1, "rowspan": 1, "text": "Next"},
     ]
     assert "-17.50" in record["text"]
+
+
+def test_heocr_list_is_evidence_only_when_every_item_states_its_level():
+    items = [{"kind": "list_item", "role": "body", "label": "1. ", "level": 0, "text": "First"},
+             {"kind": "list_item", "role": "body", "label": "1.1. ", "level": 1, "text": "Nested"}]
+    record = _heocr({"pages": [], "blocks": items}, "docx")
+    assert record["list"] == [{"label": "1.", "level": 0, "text": "First"},
+                              {"label": "1.1.", "level": 1, "text": "Nested"}]
+    del items[1]["level"]
+    assert _heocr({"pages": [], "blocks": items}, "docx")["list"] is None
+    assert _heocr({"pages": [], "blocks": [{"kind": "text", "role": "body", "text": "Plain"}]}, "pdf")["list"] is None
