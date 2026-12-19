@@ -62,3 +62,12 @@ def test_heocr_list_is_evidence_only_when_every_item_states_its_level():
     del items[1]["level"]
     assert _heocr({"pages": [], "blocks": items}, "docx")["list"] is None
     assert _heocr({"pages": [], "blocks": [{"kind": "text", "role": "body", "text": "Plain"}]}, "pdf")["list"] is None
+
+
+def test_heocr_reports_native_fields_with_their_cached_values():
+    blocks = [{"role": "body", "text": "Body"},
+              {"role": "footer", "text": "Page 1 of 2", "fields": [{"kind": "PAGE", "value": "1", "extra": 1},
+                                                                  {"kind": "NUMPAGES", "value": "2"}]}]
+    assert _heocr({"pages": [], "blocks": blocks}, "docx")["fields"] == [
+        {"kind": "PAGE", "value": "1"}, {"kind": "NUMPAGES", "value": "2"}]
+    assert _heocr({"pages": [], "blocks": blocks[:1]}, "docx")["fields"] is None
