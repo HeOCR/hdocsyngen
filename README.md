@@ -1,5 +1,7 @@
 # hdocsyngen
 
+**🌐 Website: [heocr.org](https://heocr.org)**
+
 Synthetic Hebrew documents with exact gold, rendered by **real producers** (Word, LibreOffice, Chrome, and later
 Ghostscript, print-to-image and OCR layers). Part of [HeOCR](https://github.com/HeOCR).
 
